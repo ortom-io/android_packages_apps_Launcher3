@@ -362,6 +362,10 @@ public abstract class AbsSwipeUpHandler<
     private boolean mLogDirectionUpOrLeft = true;
     private boolean mIsLikelyToStartNewTask;
     @Nullable
+    private RECENTS_VIEW mLastSetupRecentsView;
+    private int mLastSetupRunningTaskId = INVALID_TASK_ID;
+    private boolean mLastSetupSplit;
+    @Nullable
     private QuickstepTransitionManager.InterruptedOpeningState mInterruptedOpeningState;
     protected boolean mInterruptedOpeningFromHome;
     protected float mInterruptedOpeningWindowAlpha = 1f;
@@ -463,8 +467,12 @@ public abstract class AbsSwipeUpHandler<
 
         mMSDLPlayerWrapper = msdlPlayerWrapper;
 
-        initTransitionEndpoints(mRemoteTargetHandles[0].getTaskViewSimulator()
-                .getOrientationState().getLauncherDeviceProfile(gestureState.getDisplayId()));
+        RECENTS_CONTAINER initialContainer = mContainerInterface.getCreatedContainer();
+        DeviceProfile initialDp = initialContainer != null
+                ? initialContainer.getDeviceProfile()
+                : mRemoteTargetHandles[0].getTaskViewSimulator()
+                        .getOrientationState().getLauncherDeviceProfile(gestureState.getDisplayId());
+        initTransitionEndpoints(initialDp);
         initStateCallbacks();
 
         mIsTransientTaskbar = mDp.getDeviceProperties().getTaskbarConfiguration().isTaskbarPresent()
@@ -582,6 +590,10 @@ public abstract class AbsSwipeUpHandler<
                 this::finishMagneticEffect);
     }
 
+    protected boolean shouldReinitTransitionEndpoints(DeviceProfile dp) {
+        return dp != mDp;
+    }
+
     protected boolean onActivityInit(Boolean isHomeStarted) {
         if (mStateCallback.hasStates(STATE_HANDLER_INVALIDATED)) {
             return false;
@@ -589,12 +601,15 @@ public abstract class AbsSwipeUpHandler<
 
         RECENTS_CONTAINER createdContainer = mContainerInterface.getCreatedContainer();
         if (createdContainer != null) {
-            initTransitionEndpoints(createdContainer.getDeviceProfile());
+            DeviceProfile dp = createdContainer.getDeviceProfile();
+            if (shouldReinitTransitionEndpoints(dp)) {
+                initTransitionEndpoints(dp);
+            }
         }
-        final RECENTS_CONTAINER container = mContainerInterface.getCreatedContainer();
-        if (mContainer == container) {
+        if (mContainer == createdContainer) {
             return true;
         }
+        final RECENTS_CONTAINER container = createdContainer;
 
         if (mContainer != null) {
             if (mStateCallback.hasStates(STATE_GESTURE_COMPLETED)) {
@@ -689,6 +704,10 @@ public abstract class AbsSwipeUpHandler<
         }
         if (shouldPrepareRecents) {
             Runnable initAnimFactory = () -> {
+                if (mGestureState.getEndTarget() == HOME
+                        || mGestureState.getEndTarget() == REJECT_HOME) {
+                    return;
+                }
                 mAnimationFactory = mContainerInterface.prepareRecentsUI(
                         mWasLauncherAlreadyVisible, this::onAnimatorPlaybackControllerCreated);
                 maybeUpdateRecentsAttachedState(false /* animate */);
@@ -786,7 +805,19 @@ public abstract class AbsSwipeUpHandler<
             updateSysUiFlags(getCurrentShiftValue());
             return;
         }
+        final int runningTaskId = mGestureState.getTopRunningTaskId();
+        if (mRecentsView != null && mRecentsView == mLastSetupRecentsView
+                && mRecentsView.isGestureActive()
+                && mLastSetupRunningTaskId == runningTaskId
+                && mLastSetupSplit == mIsSwipeForSplit) {
+            return;
+        }
         notifyGestureAnimationStartToRecents();
+        if (mRecentsView != null && mRecentsView.isGestureActive()) {
+            mLastSetupRecentsView = mRecentsView;
+            mLastSetupRunningTaskId = runningTaskId;
+            mLastSetupSplit = mIsSwipeForSplit;
+        }
     }
 
     protected void notifyGestureAnimationStartToRecents() {
@@ -1117,6 +1148,7 @@ public abstract class AbsSwipeUpHandler<
             } else {
                 forDesktop = false;
             }
+        final int previousHandleCount = mRemoteTargetHandles.length;
         if (forDesktop) {
             mRemoteTargetHandles = mTargetGluer.assignTargetsForDesktop(targets, transitionInfo);
         } else {
@@ -1124,8 +1156,20 @@ public abstract class AbsSwipeUpHandler<
             mRemoteTargetHandles = mTargetGluer.assignTargetsForSplitScreen(targets);
             if (mRemoteTargetHandles.length < untrimmedAppCount && mIsSwipeForSplit) {
                 updateIsGestureForSplit(mRemoteTargetHandles.length);
+                mLastSetupRecentsView = null;
                 setupRecentsViewUi();
             }
+        }
+        if (mContainer != null && mRemoteTargetHandles.length > previousHandleCount && mDp != null) {
+            if (mRecentsView != null) {
+                final RecentsOrientedState recentsOrientation =
+                        mRecentsView.getPagedViewOrientedState();
+                for (int i = previousHandleCount; i < mRemoteTargetHandles.length; i++) {
+                    mRemoteTargetHandles[i].getTaskViewSimulator()
+                            .setOrientationState(recentsOrientation);
+                }
+            }
+            initHandleEndpoints(mDp, previousHandleCount);
         }
         mRecentsAnimationController = controller;
         mRecentsAnimationTargets = targets;
@@ -2676,6 +2720,7 @@ public abstract class AbsSwipeUpHandler<
         if (mRecentsView != null) {
             mRecentsView.removeOnScrollChangedListener(mOnRecentsScrollListener);
         }
+        mLastSetupRecentsView = null;
         mGestureState.getContainerInterface().setOnDeferredActivityLaunchCallback(null);
     }
 
