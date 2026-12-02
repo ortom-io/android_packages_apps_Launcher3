@@ -237,16 +237,22 @@ public class FloatingIconView extends FrameLayout implements
         lp.ignoreInsets = true;
         // Position the floating view exactly on top of the original
         lp.topMargin = Math.round(pos.top);
+        int marginStart = mIsRtl
+                ? Math.round(mLauncher.getDeviceProfile().getDeviceProperties().getWidthPx()
+                        - pos.right)
+                : Math.round(pos.left);
+        lp.setMarginStart(marginStart);
         if (mIsRtl) {
-            lp.setMarginStart(Math.round(mLauncher.getDeviceProfile().getDeviceProperties().getWidthPx() - pos.right));
+            lp.rightMargin = marginStart;
         } else {
-            lp.setMarginStart(Math.round(pos.left));
+            lp.leftMargin = marginStart;
         }
         // Set the properties here already to make sure they are available when running the first
         // animation frame.
         int left = mIsRtl
-                ? mLauncher.getDeviceProfile().getDeviceProperties().getWidthPx() - lp.getMarginStart() - lp.width
-                : lp.leftMargin;
+                ? mLauncher.getDeviceProfile().getDeviceProperties().getWidthPx()
+                        - lp.getMarginStart() - lp.width
+                : lp.getMarginStart();
         layout(left, lp.topMargin, left + lp.width, lp.topMargin + lp.height);
     }
 
@@ -574,7 +580,7 @@ public class FloatingIconView extends FrameLayout implements
             sTmpRectF.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH);
             if (Math.abs(sTmpRectF.left - mPositionOut.left) > 0.01f
                     || Math.abs(sTmpRectF.top - mPositionOut.top) > 0.01f) {
-                updatePosition(sTmpRectF, (InsettableFrameLayout.LayoutParams) getLayoutParams());
+                mPositionOut.set(sTmpRectF);
                 if (mOnTargetChangeRunnable != null) {
                     mOnTargetChangeRunnable.run();
                 }

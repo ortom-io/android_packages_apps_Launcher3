@@ -33,13 +33,17 @@ import com.android.app.animation.Animations
 import com.android.app.animation.Interpolators
 import com.android.app.animation.Interpolators.EMPHASIZED
 import com.android.app.animation.Interpolators.LINEAR
+import com.android.launcher3.CellLayout
 import com.android.launcher3.Flags
 import com.android.launcher3.LauncherAnimUtils.HOTSEAT_SCALE_PROPERTY_FACTORY
 import com.android.launcher3.LauncherAnimUtils.SCALE_INDEX_WORKSPACE_STATE
 import com.android.launcher3.LauncherAnimUtils.VIEW_ALPHA
+import com.android.launcher3.LauncherAnimUtils.VIEW_TRANSLATE_X
+import com.android.launcher3.LauncherAnimUtils.VIEW_TRANSLATE_Y
 import com.android.launcher3.LauncherAnimUtils.WORKSPACE_SCALE_PROPERTY_FACTORY
 import com.android.launcher3.LauncherState
 import com.android.launcher3.R
+import com.android.launcher3.anim.AlphaUpdateListener
 import com.android.launcher3.anim.AnimatorListeners
 import com.android.launcher3.anim.PendingAnimation
 import com.android.launcher3.anim.PropertySetter
@@ -57,12 +61,13 @@ const val TAG = "ScalingWorkspaceRevealAnim"
  * Creates an animation where the workspace and hotseat fade in while revealing from the center of
  * the screen outwards radially. This is used in conjunction with the swipe up to home animation.
  */
-class ScalingWorkspaceRevealAnim(
+class ScalingWorkspaceRevealAnim @JvmOverloads constructor(
     private val launcher: QuickstepLauncher,
     siblingAnimation: RectFSpringAnim?,
     windowTargetRect: RectF?,
     playAlphaReveal: Boolean = true,
     playBlur: Boolean = true,
+    preserveCurrentWorkspaceState: Boolean = false,
 ) {
     companion object {
         private const val FADE_DURATION_MS = 200L
@@ -93,8 +98,31 @@ class ScalingWorkspaceRevealAnim(
     private var blurLayer: SurfaceControl? = null
     private var surfaceTransactionApplier: SurfaceTransactionApplier =
         SurfaceTransactionApplier(launcher.dragLayer)
+    private val tmpTargetMatrix = Matrix()
+    private val tmpTargetRect = RectF()
 
     init {
+        val workspace = launcher.workspace
+        val hotseat = launcher.hotseat
+        val preWorkspaceScale = WORKSPACE_SCALE_PROPERTY_FACTORY[SCALE_INDEX_WORKSPACE_STATE].get(workspace)
+        val preHotseatScale = HOTSEAT_SCALE_PROPERTY_FACTORY[SCALE_INDEX_WORKSPACE_STATE].get(hotseat)
+        val preWorkspaceTx = workspace.translationX
+        val preWorkspaceTy = workspace.translationY
+        val preHotseatTy = hotseat.translationY
+        val preWorkspaceAlpha = workspace.alpha
+        val preHotseatAlpha = hotseat.alpha
+        val prePageAlpha =
+            (workspace.getChildAt(workspace.currentPage) as? CellLayout)?.shortcutsAndWidgets?.alpha
+                ?: MAX_ALPHA
+        val preDepth = launcher.depthController?.stateDepth?.value ?: 0f
+        val backgroundDepth = LauncherState.BACKGROUND_APP.getDepth(launcher)
+        val blurStartFraction =
+            if (preserveCurrentWorkspaceState && backgroundDepth > 0f) {
+                (preDepth / backgroundDepth).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+
         // Make sure the starting state is right for the animation.
         val setupConfig = StateAnimationConfig()
         setupConfig.animFlags = SKIP_OVERVIEW.or(SKIP_DEPTH_CONTROLLER).or(SKIP_SCRIM)
@@ -110,26 +138,35 @@ class ScalingWorkspaceRevealAnim(
             LauncherState.BACKGROUND_APP,
             setupConfig,
         )
-        if (playBlur) {
+        if (playBlur && blurStartFraction > 0.01f) {
             addBlurLayer()
         }
-
-        val workspace = launcher.workspace
-        val hotseat = launcher.hotseat
 
         // Interrupt the current animation, if any.
         Animations.cancelOngoingAnimation(workspace)
         Animations.cancelOngoingAnimation(hotseat)
 
         val fromSize =
-            if (workspace.scaleX != MAX_SIZE) {
+            if (preserveCurrentWorkspaceState) {
+                preWorkspaceScale
+            } else if (workspace.scaleX != MAX_SIZE) {
                 workspace.scaleX
             } else {
                 MIN_SIZE
             }
+        val fromHotseatSize = if (preserveCurrentWorkspaceState) preHotseatScale else fromSize
 
         // Scale the Workspace and Hotseat around the same pivot.
-        workspace.setPivotToScaleWithSelf(hotseat)
+        if (preserveCurrentWorkspaceState) {
+            hotseat.pivotY =
+                workspace.pivotY + workspace.top + preWorkspaceTy -
+                    hotseat.top - preHotseatTy
+            hotseat.pivotX =
+                workspace.pivotX + workspace.left + preWorkspaceTx -
+                    hotseat.left - hotseat.translationX
+        } else {
+            workspace.setPivotToScaleWithSelf(hotseat)
+        }
         animation.addFloat(
             workspace,
             WORKSPACE_SCALE_PROPERTY_FACTORY[SCALE_INDEX_WORKSPACE_STATE],
@@ -140,32 +177,50 @@ class ScalingWorkspaceRevealAnim(
         animation.addFloat(
             hotseat,
             HOTSEAT_SCALE_PROPERTY_FACTORY[SCALE_INDEX_WORKSPACE_STATE],
-            fromSize,
+            fromHotseatSize,
             MAX_SIZE,
             SCALE_INTERPOLATOR,
         )
+        if (preserveCurrentWorkspaceState) {
+            animation.addFloat(workspace, VIEW_TRANSLATE_X, preWorkspaceTx, 0f, SCALE_INTERPOLATOR)
+            animation.addFloat(workspace, VIEW_TRANSLATE_Y, preWorkspaceTy, 0f, SCALE_INTERPOLATOR)
+            animation.addFloat(hotseat, VIEW_TRANSLATE_Y, preHotseatTy, 0f, SCALE_INTERPOLATOR)
+        }
 
         if (playAlphaReveal) {
             // Fade in quickly at the beginning of the animation, so the content doesn't look like
             // it's popping into existence out of nowhere.
             val fadeClamp = FADE_DURATION_MS.toFloat() / SCALE_DURATION_MS
-            workspace.alpha = MIN_ALPHA
-            animation.setFloat(
-                workspace,
-                VIEW_ALPHA,
-                MAX_ALPHA,
-                Interpolators.clampToProgress(LINEAR, 0f, fadeClamp),
-            )
-            hotseat.alpha = MIN_ALPHA
-            // This needs to use setViewAlpha instead of setFloat (like workspace).
-            // This is because hotseat visibility can also be changed based off of alpha in
-            // WorkspaceRevealAnim which also calls setViewAlpha.
-            // b/428257480 Ideally we should be settings MultiValueAlpha with 2 channels instead.
-            animation.setViewAlpha(
-                hotseat,
-                MAX_ALPHA,
-                Interpolators.clampToProgress(LINEAR, 0f, fadeClamp),
-            )
+            val fadeInterpolator = Interpolators.clampToProgress(LINEAR, 0f, fadeClamp)
+            if (preserveCurrentWorkspaceState) {
+                workspace.alpha = preWorkspaceAlpha
+                if (preWorkspaceAlpha < MAX_ALPHA) {
+                    animation.setFloat(workspace, VIEW_ALPHA, MAX_ALPHA, fadeInterpolator)
+                }
+                hotseat.alpha = preHotseatAlpha
+                AlphaUpdateListener.updateVisibility(hotseat)
+                if (preHotseatAlpha < MAX_ALPHA) {
+                    animation.setViewAlpha(hotseat, MAX_ALPHA, fadeInterpolator)
+                }
+                if (prePageAlpha < MAX_ALPHA) {
+                    (workspace.getChildAt(workspace.currentPage) as? CellLayout)
+                        ?.shortcutsAndWidgets
+                        ?.let { content ->
+                            content.alpha = prePageAlpha
+                            animation.setFloat(content, VIEW_ALPHA, MAX_ALPHA, fadeInterpolator)
+                        }
+                }
+            } else {
+                workspace.alpha = MIN_ALPHA
+                animation.setFloat(workspace, VIEW_ALPHA, MAX_ALPHA, fadeInterpolator)
+                hotseat.alpha = MIN_ALPHA
+                // This needs to use setViewAlpha instead of setFloat (like workspace).
+                // This is because hotseat visibility can also be changed based off of alpha in
+                // WorkspaceRevealAnim which also calls setViewAlpha.
+                // b/428257480 Ideally we should be settings MultiValueAlpha with 2 channels
+                // instead.
+                animation.setViewAlpha(hotseat, MAX_ALPHA, fadeInterpolator)
+            }
         }
 
         val transitionConfig = StateAnimationConfig()
@@ -174,10 +229,13 @@ class ScalingWorkspaceRevealAnim(
         var depthController: DepthController? = null
         if (playBlur) {
             // Match the Wallpaper depth to the rest of the content.
-            depthController = (launcher as? QuickstepLauncher)?.depthController
+            depthController = launcher.depthController
             transitionConfig.setInterpolator(StateAnimationConfig.ANIM_DEPTH, SCALE_INTERPOLATOR)
-            depthController?.pauseBlursOnWindows(true) // Blurring is handled by the scrim layer.
-            depthController?.stateDepth?.value = LauncherState.BACKGROUND_APP.getDepth(launcher)
+            if (blurStartFraction > 0.01f) {
+                depthController?.pauseBlursOnWindows(true) // Blurring is handled by the scrim layer.
+            }
+            depthController?.stateDepth?.value =
+                if (preserveCurrentWorkspaceState) preDepth else backgroundDepth
             depthController?.setStateWithAnimation(
                 LauncherState.NORMAL,
                 transitionConfig,
@@ -185,20 +243,22 @@ class ScalingWorkspaceRevealAnim(
             )
 
             // Add a blur animation to the scrim layer.
-            var maxBlurRadius =
-                launcher.resources.getDimensionPixelSize(
-                    if (Flags.allAppsBlur() || Flags.enableOverviewBackgroundWallpaperBlur()) {
-                        R.dimen.max_depth_blur_radius_enhanced
-                    } else {
-                        R.integer.max_depth_blur_radius
-                    }
-                )
-            val blurAnimator = ValueAnimator.ofFloat(1f, 0f)
-            blurAnimator.setInterpolator(BLUR_INTERPOLATOR)
-            blurAnimator.addUpdateListener {
-                applyBlur(maxBlurRadius * blurAnimator.animatedValue as Float)
+            if (blurStartFraction > 0.01f) {
+                val maxBlurRadius =
+                    launcher.resources.getDimensionPixelSize(
+                        if (Flags.allAppsBlur() || Flags.enableOverviewBackgroundWallpaperBlur()) {
+                            R.dimen.max_depth_blur_radius_enhanced
+                        } else {
+                            R.integer.max_depth_blur_radius
+                        }
+                    ) * blurStartFraction
+                val blurAnimator = ValueAnimator.ofFloat(1f, 0f)
+                blurAnimator.setInterpolator(BLUR_INTERPOLATOR)
+                blurAnimator.addUpdateListener {
+                    applyBlur(maxBlurRadius * blurAnimator.animatedValue as Float)
+                }
+                animation.add(blurAnimator)
             }
-            animation.add(blurAnimator)
 
             // Make sure that the contrast scrim animates correctly (alongside the blur) if needed.
             transitionConfig.setInterpolator(
@@ -218,31 +278,33 @@ class ScalingWorkspaceRevealAnim(
         // We start by caching the final target position, as this is the base for the transforms.
         val originalTarget = RectF(windowTargetRect)
         animation.addOnFrameListener {
-            val transformed = RectF(originalTarget)
+            tmpTargetRect.set(originalTarget)
 
             // First we scale down using the same pivot as the workspace scale, so we find the
             // correct position AND size.
-            transformed.transform(
-                Matrix().apply {
-                    setScale(workspace.scaleX, workspace.scaleY, workspace.pivotX, workspace.pivotY)
-                }
+            tmpTargetMatrix.setScale(
+                workspace.scaleX,
+                workspace.scaleY,
+                workspace.pivotX + workspace.left,
+                workspace.pivotY + workspace.top,
             )
+            if (preserveCurrentWorkspaceState) {
+                tmpTargetMatrix.postTranslate(workspace.translationX, workspace.translationY)
+            }
+            tmpTargetRect.transform(tmpTargetMatrix)
             // Then we scale back up around the center of the current position. This is because the
             // icon animation behaves poorly if it is given a target that is smaller than the size
             // of the icon.
-            transformed.transform(
-                Matrix().apply {
-                    setScale(
-                        1 / workspace.scaleX,
-                        1 / workspace.scaleY,
-                        transformed.centerX(),
-                        transformed.centerY(),
-                    )
-                }
+            tmpTargetMatrix.setScale(
+                1 / workspace.scaleX,
+                1 / workspace.scaleY,
+                tmpTargetRect.centerX(),
+                tmpTargetRect.centerY(),
             )
+            tmpTargetRect.transform(tmpTargetMatrix)
 
-            if (transformed != windowTargetRect) {
-                windowTargetRect?.set(transformed)
+            if (tmpTargetRect != windowTargetRect) {
+                windowTargetRect?.set(tmpTargetRect)
                 siblingAnimation?.onTargetPositionChanged()
             }
         }
@@ -273,6 +335,15 @@ class ScalingWorkspaceRevealAnim(
                     // itself.
                     workspace.alpha = MAX_ALPHA
                     hotseat.alpha = MAX_ALPHA
+                    if (preserveCurrentWorkspaceState) {
+                        workspace.translationX = 0f
+                        workspace.translationY = 0f
+                        hotseat.translationY = 0f
+                        for (i in 0 until workspace.childCount) {
+                            (workspace.getChildAt(i) as? CellLayout)?.shortcutsAndWidgets?.alpha =
+                                MAX_ALPHA
+                        }
+                    }
                     if (!hotseat.isVisible || !workspace.isVisible) {
                         Log.e(
                             TAG,
