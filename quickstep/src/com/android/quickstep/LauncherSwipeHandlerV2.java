@@ -164,9 +164,6 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
 
         return new FloatingViewHomeAnimationFactory(floatingIconView) {
             @Nullable
-            private RectF mTargetRect;
-
-            @Nullable
             @Override
             protected View getViewIgnoredInWorkspaceRevealAnimation() {
                 return workspaceView;
@@ -181,10 +178,7 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
             @NonNull
             @Override
             public RectF getWindowTargetRect() {
-                if (mTargetRect == null) {
-                    mTargetRect = new RectF(iconLocation);
-                }
-                return mTargetRect;
+                return iconLocation;
             }
 
             @Override
@@ -277,9 +271,6 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
             private float mWidgetAlphaLowerBound = 1f;
             private boolean mThresholdCaptured = false;
 
-            @Nullable
-            private RectF mTargetRect;
-
             @Override
             @Nullable
             protected View getViewIgnoredInWorkspaceRevealAnimation() {
@@ -288,10 +279,7 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
 
             @Override
             public RectF getWindowTargetRect() {
-                if (mTargetRect == null) {
-                    mTargetRect = new RectF(backgroundLocation);
-                }
-                return mTargetRect;
+                return backgroundLocation;
             }
 
             @Override

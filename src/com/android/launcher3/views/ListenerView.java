@@ -82,10 +82,10 @@ public class ListenerView extends AbstractFloatingView {
 
     @Override
     public boolean onControllerInterceptTouchEvent(MotionEvent ev) {
-        if (ev.getAction() == MotionEvent.ACTION_DOWN) {
-            handleClose(false);
-        }
-        // We want other views to be able to intercept the touch so we return false here.
+        // Do not fast-finish floating closing animations on raw ACTION_DOWN so parallel app
+        // launches and workspace taps do not cut off the closing animation prematurely. State
+        // transitions, popups, drag-and-drop, and new system gestures close TYPE_LISTENER via
+        // AbstractFloatingView#closeAllOpenViews.
         return false;
     }
 

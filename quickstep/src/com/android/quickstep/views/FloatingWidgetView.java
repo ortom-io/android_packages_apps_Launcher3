@@ -341,6 +341,22 @@ public class FloatingWidgetView extends FrameLayout implements AnimatorListener,
     }
 
     /**
+     * Fast-finishes any active {@link FloatingWidgetView} currently targeting {@code targetView}.
+     */
+    public static void fastFinishIfTargeting(QuickstepLauncher launcher,
+            LauncherAppWidgetHostView targetView) {
+        if (targetView == null) return;
+        ViewGroup parent = (ViewGroup) launcher.getDragLayer().getParent();
+        if (parent == null) return;
+        for (int i = parent.getChildCount() - 1; i >= 0; i--) {
+            if (parent.getChildAt(i) instanceof FloatingWidgetView fwv
+                    && fwv.mAppWidgetView == targetView) {
+                fwv.fastFinish();
+            }
+        }
+    }
+
+    /**
      * Configures and returns a an instance of {@link FloatingWidgetView} matching the appearance of
      * {@param originalView}.
      *
@@ -353,6 +369,7 @@ public class FloatingWidgetView extends FrameLayout implements AnimatorListener,
             LauncherAppWidgetHostView originalView, RectF widgetBackgroundPosition,
             Size windowSize, float windowCornerRadius, boolean appTargetsAreTranslucent,
             int fallbackBackgroundColor) {
+        fastFinishIfTargeting(launcher, originalView);
         final DragLayer dragLayer = launcher.getDragLayer();
         ViewGroup parent = (ViewGroup) dragLayer.getParent();
         FloatingWidgetView floatingView =

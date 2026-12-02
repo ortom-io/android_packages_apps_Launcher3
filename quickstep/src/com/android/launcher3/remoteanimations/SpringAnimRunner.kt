@@ -23,6 +23,7 @@ import android.view.RemoteAnimationTarget
 import com.android.app.animation.Interpolators
 import com.android.launcher3.Utilities
 import com.android.launcher3.views.ActivityContext
+import com.android.quickstep.AnimatedSurfaces
 import com.android.quickstep.util.RectFSpringAnim.OnUpdateListener
 import com.android.quickstep.util.SurfaceTransaction
 import com.android.quickstep.util.SurfaceTransactionApplier
@@ -40,7 +41,7 @@ import com.android.quickstep.util.SurfaceTransactionApplier
 open class SpringAnimRunner
 @JvmOverloads
 constructor(
-    private val appTargets: Array<RemoteAnimationTarget>?,
+    private var appTargets: Array<RemoteAnimationTarget>?,
     targetRect: RectF,
     closingWindowStartRect: RectF,
     activityContext: ActivityContext,
@@ -51,6 +52,8 @@ constructor(
     private val matrix = Matrix()
     private val tmpPos = Point()
     private val currentAnimTargetRectF = RectF()
+    private val lastRectF = RectF()
+    private var lastProgress = 0f
     private val endRadius = targetRect.width().coerceAtLeast(1f) / 2f
     private val surfaceApplier = SurfaceTransactionApplier(activityContext.dragLayer)
     private val windowStartBounds = RectF(closingWindowStartRect)
@@ -89,11 +92,21 @@ constructor(
     fun getCornerRadius(progress: Float): Float =
         Utilities.mapRange(progress, startRadius, endRadius)
 
+    fun rebindClosingTarget(target: RemoteAnimationTarget, releaseOwner: AnimatedSurfaces) {
+        releaseOwner.addReleaseCheck(surfaceApplier)
+        appTargets = arrayOf(target)
+        if (!lastRectF.isEmpty) {
+            onUpdate(lastRectF, lastProgress)
+        }
+    }
+
     override fun onUpdate(currentRectF: RectF, progress: Float) {
-        appTargets ?: return
+        lastRectF.set(currentRectF)
+        lastProgress = progress
+        val targets = appTargets ?: return
         val transaction = SurfaceTransaction()
-        for (i in appTargets.indices.reversed()) {
-            val target = appTargets[i]
+        for (i in targets.indices.reversed()) {
+            val target = targets[i]
             val builder = transaction.forSurface(target.leash)
 
             if (target.localBounds != null) {
@@ -147,7 +160,7 @@ constructor(
     }
 
     /** Alpha interpolates between [1, 0] between progress values [start, end] */
-    private fun getWindowAlpha(progress: Float): Float =
+    fun getWindowAlpha(progress: Float): Float =
         when {
             progress <= ALPHA_START_PROGRESS -> 1f
             progress >= alphaEndProgress -> 0f

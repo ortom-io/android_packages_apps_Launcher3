@@ -74,8 +74,6 @@ public class FloatingIconView extends FrameLayout implements
 
     // Manages loading the icon on a worker thread
     private static @Nullable IconLoadResult sIconLoadResult;
-    private static long sFetchIconId = 0;
-    private static long sRecycledFetchIconId = sFetchIconId;
 
     public static final float SHAPE_PROGRESS_DURATION = 0.10f;
     private static final RectF sTmpRectF = new RectF();
@@ -103,6 +101,8 @@ public class FloatingIconView extends FrameLayout implements
 
     private View mOriginalIcon;
     private RectF mPositionOut;
+    private float mUnscaledIconWidth;
+    private float mUnscaledIconHeight;
     private Runnable mOnTargetChangeRunnable;
 
     private final Rect mFinalDrawableBounds = new Rect();
@@ -166,6 +166,9 @@ public class FloatingIconView extends FrameLayout implements
      */
     public void update(float alpha, RectF rect, float progress, float shapeProgressStart,
             float cornerRadius, boolean isOpening, int taskViewDrawAlpha) {
+        if (!isOpening) {
+            syncClosingTargetPosition();
+        }
         // The non-running task home animation has some very funky first few frames because this
         // FIV hasn't fully laid out. During those frames, hide this FIV and continue drawing the
         // TaskView directly while transforming it in the place of this FIV. However, if we fade
@@ -212,6 +215,8 @@ public class FloatingIconView extends FrameLayout implements
      */
     private void matchPositionOf(Launcher launcher, View v, boolean isOpening, RectF positionOut) {
         getLocationBoundsForView(launcher, v, isOpening, positionOut);
+        mUnscaledIconWidth = positionOut.width();
+        mUnscaledIconHeight = positionOut.height();
         final InsettableFrameLayout.LayoutParams lp = new InsettableFrameLayout.LayoutParams(
                 Math.round(positionOut.width()),
                 Math.round(positionOut.height()));
@@ -546,10 +551,33 @@ public class FloatingIconView extends FrameLayout implements
 
     @Override
     public void onGlobalLayout() {
+        if (!mIsOpening) {
+            syncClosingTargetPosition();
+            return;
+        }
         if (mOriginalIcon != null && mOriginalIcon.isAttachedToWindow() && mPositionOut != null) {
             getLocationBoundsForView(mLauncher, mOriginalIcon, mIsOpening, sTmpRectF);
             sTmpRectF.offset(0, mIconOffsetY);
             if (!sTmpRectF.equals(mPositionOut)) {
+                updatePosition(sTmpRectF, (InsettableFrameLayout.LayoutParams) getLayoutParams());
+                if (mOnTargetChangeRunnable != null) {
+                    mOnTargetChangeRunnable.run();
+                }
+            }
+        }
+    }
+
+    private void syncClosingTargetPosition() {
+        if (mOriginalIcon != null && mOriginalIcon.isAttachedToWindow()
+                && mPositionOut != null && mUnscaledIconWidth > 0 && mUnscaledIconHeight > 0) {
+            getLocationBoundsForView(mLauncher, mOriginalIcon, true /* isOpening */, sTmpRectF);
+            float cx = sTmpRectF.centerX();
+            float cy = sTmpRectF.centerY() + mIconOffsetY;
+            float halfW = mUnscaledIconWidth / 2f;
+            float halfH = mUnscaledIconHeight / 2f;
+            sTmpRectF.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH);
+            if (Math.abs(sTmpRectF.left - mPositionOut.left) > 0.01f
+                    || Math.abs(sTmpRectF.top - mPositionOut.top) > 0.01f) {
                 updatePosition(sTmpRectF, (InsettableFrameLayout.LayoutParams) getLayoutParams());
                 if (mOnTargetChangeRunnable != null) {
                     mOnTargetChangeRunnable.run();
@@ -596,13 +624,8 @@ public class FloatingIconView extends FrameLayout implements
         IconLoadResult result = new IconLoadResult(info, isThemed, usingCustomShape);
         result.btvDrawable = btvDrawableSupplier;
 
-        final long fetchIconId = sFetchIconId++;
-        MODEL_EXECUTOR.getHandler().postAtFrontOfQueue(() -> {
-            if (fetchIconId < sRecycledFetchIconId) {
-                return;
-            }
-            getIconResult(l, v, info, position, btvIcon, result);
-        });
+        MODEL_EXECUTOR.getHandler().postAtFrontOfQueue(
+                () -> getIconResult(l, v, info, position, btvIcon, result));
 
         sIconLoadResult = result;
         return result;
@@ -613,6 +636,21 @@ public class FloatingIconView extends FrameLayout implements
      */
     public static void resetIconLoadResult() {
         sIconLoadResult = null;
+    }
+
+    /**
+     * Fast-finishes any active {@link FloatingIconView} currently targeting {@code targetView}.
+     */
+    public static void fastFinishIfTargeting(Launcher launcher, View targetView) {
+        if (targetView == null) return;
+        ViewGroup parent = (ViewGroup) launcher.getDragLayer().getParent();
+        if (parent == null) return;
+        for (int i = parent.getChildCount() - 1; i >= 0; i--) {
+            if (parent.getChildAt(i) instanceof FloatingIconView fiv
+                    && fiv.mOriginalIcon == targetView) {
+                fiv.fastFinish();
+            }
+        }
     }
 
     /**
@@ -629,6 +667,7 @@ public class FloatingIconView extends FrameLayout implements
     public static FloatingIconView getFloatingIconView(Launcher launcher, View originalView,
             @Nullable AsyncView<View> visibilitySyncView, @Nullable AsyncView<View> fadeOutView,
             boolean hideOriginal, RectF positionOut, boolean isOpening) {
+        fastFinishIfTargeting(launcher, originalView);
         final DragLayer dragLayer = launcher.getDragLayer();
         ViewGroup parent = (ViewGroup) dragLayer.getParent();
         FloatingIconView view = launcher.getViewCache().getView(R.layout.floating_icon_view,
@@ -734,11 +773,12 @@ public class FloatingIconView extends FrameLayout implements
         mFinalDrawableBounds.setEmpty();
         mIsOpening = false;
         mPositionOut = null;
+        mUnscaledIconWidth = 0;
+        mUnscaledIconHeight = 0;
         mListenerView.setListener(null);
         mOriginalIcon = null;
         mOnTargetChangeRunnable = null;
         mBadge = null;
-        sRecycledFetchIconId = sFetchIconId;
         mIconLoadResult = null;
         mClipIconView.recycle();
         mBtvDrawable.setBackground(null);

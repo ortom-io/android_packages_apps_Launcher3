@@ -118,6 +118,7 @@ import com.android.launcher3.util.Thunk;
 import com.android.launcher3.views.ActivityContext;
 import com.android.launcher3.views.BaseDragLayer;
 import com.android.launcher3.views.ClipPathView;
+import com.android.launcher3.views.FloatingIconView;
 import com.android.launcher3.widget.PendingAddShortcutInfo;
 
 import java.lang.annotation.Retention;
@@ -754,6 +755,9 @@ public class Folder extends AbstractFloatingView implements ClipPathView, DragSo
         }
         Folder openFolder = getOpen(mActivityContext);
         closeOpenFolder(openFolder);
+        if (mFolderIcon != null && mActivityContext instanceof Launcher launcher) {
+            FloatingIconView.fastFinishIfTargeting(launcher, mFolderIcon);
+        }
 
         if (blurOnMoreSurfaces()) {
             mBlurBackgroundHelper.prepareToOpenFolder(this);
