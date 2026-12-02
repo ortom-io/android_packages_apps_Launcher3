@@ -380,6 +380,7 @@ public abstract class AbsSwipeUpHandler<
     // Whether the animation to home should be handed off to another handler once the gesture is
     // committed.
     protected boolean mHandOffAnimationToHome = false;
+    private boolean mHandedOffClosingAnim = false;
 
     @Nullable
     private RemoteAnimationTargets.ReleaseCheck mSwipePipToHomeReleaseCheck = null;
@@ -405,6 +406,7 @@ public abstract class AbsSwipeUpHandler<
                 mRecentsView = null;
             }
             mContainer = null;
+            mHandedOffClosingAnim = false;
             mStateCallback.clearState(STATE_LAUNCHER_PRESENT);
             mStateCallback.setStateOnUiThread(STATE_HANDLER_INVALIDATED);
             mRecentsAnimationStartCallbacks.clear();
@@ -417,7 +419,9 @@ public abstract class AbsSwipeUpHandler<
                     }
                     return mRecentsView.getPagedViewOrientedState().getRecentsActivityRotation();
                 }, inputConsumer, /* onTouchDownCallback = */ () -> {
-                    endRunningWindowAnim(mGestureState.getEndTarget() == HOME /* cancel */);
+                    if (mGestureState.getEndTarget() != HOME) {
+                        endRunningWindowAnim(false /* cancel */);
+                    }
                     endLauncherTransitionController();
                 }, new InputProxyHandlerFactory(mContainerInterface, mGestureState));
         mTaskAnimationManager = taskAnimationManager;
@@ -1054,7 +1058,9 @@ public abstract class AbsSwipeUpHandler<
             // Provide a hint to WM the direction that we will be settling in case the animation
             // needs to be canceled
             mRecentsAnimationController.setWillFinishToHome(
-                    swipeUpThresholdPassed && getHomeTarget() == HOME);
+                    mGestureState.getEndTarget() == HOME
+                            || (mGestureState.getEndTarget() == null
+                                    && swipeUpThresholdPassed && getHomeTarget() == HOME));
 
             if (mContainer == null) return;
             if (swipeUpThresholdPassed) {
@@ -1285,6 +1291,9 @@ public abstract class AbsSwipeUpHandler<
     @VisibleForTesting
     protected void onCalculateEndTarget() {
         final GestureEndTarget endTarget = mGestureState.getEndTarget();
+        if (mRecentsAnimationController != null) {
+            mRecentsAnimationController.setWillFinishToHome(endTarget == HOME);
+        }
 
         switch (endTarget) {
             case HOME:
@@ -1778,6 +1787,12 @@ public abstract class AbsSwipeUpHandler<
                             && task.configuration.windowConfiguration.getActivityType()
                             != ACTIVITY_TYPE_HOME);
             if (taskRunningAndNotHome) {
+                if (mContainer instanceof QuickstepLauncher quickstepLauncher
+                        && quickstepLauncher.getAppTransitionManager().hasActiveLaunch()) {
+                    TaskStackChangeListeners.getInstance().unregisterTaskStackListener(
+                            mActivityRestartListener);
+                    return;
+                }
                 // Since this is an edge case, just cancel and relaunch with default activity
                 // options (since we don't know if there's an associated app icon to launch from)
                 endRunningWindowAnim(true /* cancel */);
@@ -1925,6 +1940,7 @@ public abstract class AbsSwipeUpHandler<
                 if (mHandOffAnimationToHome) {
                     handOffAnimation(velocityPxPerMs);
                 }
+                registerActiveClosingTaskIfNeeded(runningTaskTarget, windowAnim);
                 windowAnim[0].addAnimatorListener(new AnimationSuccessListener() {
                     @Override
                     public void onAnimationSuccess(Animator animator) {
@@ -2294,6 +2310,9 @@ public abstract class AbsSwipeUpHandler<
 
             @Override
             public void onAnimationSuccess(Animator animator) {
+                if (mHandedOffClosingAnim) {
+                    return;
+                }
                 // Make sure recents is in its final state
                 maybeUpdateRecentsAttachedState(false);
                 mContainerInterface.onSwipeUpToHomeComplete();
@@ -2419,13 +2438,64 @@ public abstract class AbsSwipeUpHandler<
         mTaskSnapshotCache.clear();
     }
 
+    private void registerActiveClosingTaskIfNeeded(
+            @Nullable RemoteAnimationTarget runningTaskTarget, RectFSpringAnim[] windowAnim) {
+        if (!(mContainer instanceof QuickstepLauncher quickstepLauncher)
+                || runningTaskTarget == null
+                || windowAnim.length == 0
+                || windowAnim[0] == null
+                || mHandOffAnimationToHome) {
+            return;
+        }
+        final RectFSpringAnim primaryAnim = windowAnim[0];
+        final SpringAnimationRunner springRunner = mCurrentHomeSpringRunner;
+        final QuickstepTransitionManager transitionManager =
+                quickstepLauncher.getAppTransitionManager();
+        final QuickstepTransitionManager.ActiveClosingTask closingTask =
+                new QuickstepTransitionManager.ActiveClosingTask(
+                        runningTaskTarget.taskId,
+                        primaryAnim,
+                        primaryAnim.getStartRect(),
+                        springRunner != null ? springRunner.getCurrentScreenCornerRadius() : 0f,
+                        springRunner == null ? null : (target, releaseOwner) -> {
+                            SurfaceTransactionApplier applier =
+                                    new SurfaceTransactionApplier(quickstepLauncher.getDragLayer());
+                            releaseOwner.addReleaseCheck(applier);
+                            springRunner.rebindClosingTarget(target, applier);
+                        },
+                        () -> {
+                            mHandedOffClosingAnim = true;
+                            maybeUpdateRecentsAttachedState(false);
+                            quickstepLauncher.getRootView().setForceHideBackArrow(false);
+                            finishCurrentTransitionToHome();
+                            reset();
+                        });
+        transitionManager.setActiveClosingTask(closingTask);
+        primaryAnim.addOnUpdateListener((currentRect, progress) -> closingTask.update(
+                currentRect,
+                progress,
+                springRunner != null ? springRunner.getCurrentScreenCornerRadius() : 0f,
+                springRunner != null ? springRunner.getCurrentWindowAlpha() : 0f));
+        primaryAnim.addAnimatorListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                transitionManager.clearActiveClosingTask(closingTask);
+                if (mCurrentHomeSpringRunner == springRunner) {
+                    mCurrentHomeSpringRunner = null;
+                }
+            }
+        });
+    }
+
     private void invalidateHandler() {
         if (!mContainerInterface.isInLiveTileMode() || mGestureState.getEndTarget() != RECENTS) {
             mInputConsumerProxy.destroy();
             mTaskAnimationManager.setLiveTileCleanUpHandler(null);
         }
         mInputConsumerProxy.unregisterOnTouchDownCallback();
-        endRunningWindowAnim(false /* cancel */);
+        if (!mHandedOffClosingAnim) {
+            endRunningWindowAnim(false /* cancel */);
+        }
 
         if (mGestureEndCallback != null) {
             mGestureEndCallback.run();

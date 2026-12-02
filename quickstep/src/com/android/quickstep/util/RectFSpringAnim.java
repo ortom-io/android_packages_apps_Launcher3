@@ -147,6 +147,10 @@ public class RectFSpringAnim extends ReleaseCheck {
         mCurrentY = getTrackedYFromRect(mStartRect);
     }
 
+    public RectF getStartRect() {
+        return mStartRect;
+    }
+
     public RectF getTargetRect() {
         return mTargetRect;
     }

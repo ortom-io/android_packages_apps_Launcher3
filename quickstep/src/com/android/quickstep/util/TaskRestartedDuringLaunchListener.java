@@ -20,9 +20,12 @@ import android.app.ActivityManager;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.android.systemui.shared.system.TaskStackChangeListener;
 import com.android.systemui.shared.system.TaskStackChangeListeners;
+
+import java.util.function.IntPredicate;
 
 /**
  * This class tracks the failure of a task launch through the Launcher.startActivitySafely() call,
@@ -36,7 +39,17 @@ public class TaskRestartedDuringLaunchListener implements TaskStackChangeListene
 
     private static final String TAG = "TaskRestartedDuringLaunchListener";
 
+    @Nullable
+    private final IntPredicate mIgnoreTaskPredicate;
     private @NonNull Runnable mTaskRestartedCallback = null;
+
+    public TaskRestartedDuringLaunchListener() {
+        this(null);
+    }
+
+    public TaskRestartedDuringLaunchListener(@Nullable IntPredicate ignoreTaskPredicate) {
+        mIgnoreTaskPredicate = ignoreTaskPredicate;
+    }
 
     /**
      * Registers a failure listener callback if it detects a scenario in which an app launch
@@ -58,7 +71,7 @@ public class TaskRestartedDuringLaunchListener implements TaskStackChangeListene
     @Override
     public void onActivityRestartAttempt(ActivityManager.RunningTaskInfo task,
             boolean homeTaskVisible, boolean clearedTask, boolean wasVisible) {
-        if (wasVisible) {
+        if (wasVisible && (mIgnoreTaskPredicate == null || !mIgnoreTaskPredicate.test(task.taskId))) {
             Log.d(TAG, "Detected activity restart during launch for task=" + task.taskId);
             mTaskRestartedCallback.run();
             unregister();

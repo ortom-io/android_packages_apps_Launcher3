@@ -47,6 +47,7 @@ import com.android.quickstep.util.RectFSpringAnim;
 import com.android.quickstep.util.RectFSpringAnim.DefaultSpringConfig;
 import com.android.quickstep.util.RectFSpringAnim.TaskbarHotseatSpringConfig;
 import com.android.quickstep.util.SurfaceTransaction.SurfaceProperties;
+import com.android.quickstep.util.SurfaceTransactionApplier;
 import com.android.quickstep.util.TaskViewSimulator;
 import com.android.quickstep.util.TransformParams;
 import com.android.quickstep.util.TransformParams.BuilderProxy;
@@ -83,6 +84,9 @@ public abstract class SwipeUpAnimationLogic implements
     protected float mDragLengthFactor = 1;
 
     protected boolean mIsSwipeForSplit;
+
+    @Nullable
+    protected SpringAnimationRunner mCurrentHomeSpringRunner;
 
     public SwipeUpAnimationLogic(Context context, GestureState gestureState,
             RotationTouchHelper rotationTouchHelper) {
@@ -326,7 +330,8 @@ public abstract class SwipeUpAnimationLogic implements
                     remoteHandle.getTransformParams(),
                     remoteHandle.getTaskViewSimulator(),
                     startRects[i],
-                    homeToWindowPositionMap[i]);
+                    homeToWindowPositionMap[i],
+                    i == 0 /* trackAsPrimaryRunner */);
         }
         return out;
     }
@@ -341,7 +346,8 @@ public abstract class SwipeUpAnimationLogic implements
             TransformParams transformParams,
             TaskViewSimulator taskViewSimulator,
             RectF startRect,
-            Matrix homeToWindowPositionMap) {
+            Matrix homeToWindowPositionMap,
+            boolean trackAsPrimaryRunner) {
         RectF cropRectF = new RectF(taskViewSimulator.getCurrentCropRect());
         // Move the startRect to Launcher space as floatingIconView runs in Launcher
         Matrix windowToHomePositionMap = new Matrix();
@@ -384,6 +390,9 @@ public abstract class SwipeUpAnimationLogic implements
                 transformParams,
                 taskViewSimulator,
                 invariantStartRect);
+        if (trackAsPrimaryRunner) {
+            mCurrentHomeSpringRunner = runner;
+        }
         anim.addAnimatorListener(runner);
         anim.addOnUpdateListener(runner);
         return anim;
@@ -534,6 +543,30 @@ public abstract class SwipeUpAnimationLogic implements
             builder.setMatrix(mMatrix)
                     .setWindowCrop(mCropRect)
                     .setCornerRadius(params.getCornerRadius());
+        }
+
+        public void rebindClosingTarget(RemoteAnimationTarget target,
+                @Nullable SurfaceTransactionApplier applier) {
+            RemoteAnimationTargets reboundTargets = new RemoteAnimationTargets(
+                    new RemoteAnimationTarget[]{target},
+                    new RemoteAnimationTarget[0],
+                    new RemoteAnimationTarget[0],
+                    RemoteAnimationTarget.MODE_CLOSING);
+            mLocalTransformParams.setTargetSet(reboundTargets);
+            if (applier != null) {
+                mLocalTransformParams.setSyncTransactionApplier(applier);
+            }
+            mLocalTransformParams.applySurfaceParams(
+                    mLocalTransformParams.createSurfaceParams(this));
+        }
+
+        public float getCurrentScreenCornerRadius() {
+            float radius = mLocalTransformParams.getCornerRadius();
+            return mMatrix.mapRadius(radius >= 0 ? radius : mStartRadius);
+        }
+
+        public float getCurrentWindowAlpha() {
+            return mLocalTransformParams.getTargetAlpha();
         }
 
         @Override
