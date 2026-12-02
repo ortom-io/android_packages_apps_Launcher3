@@ -180,6 +180,14 @@ public class TaskAnimationManager implements RecentsAnimationCallbacks.RecentsAn
         RecentsAnimationCallbacks newCallbacks = new RecentsAnimationCallbacks(
                 containerInterface.getCreatedContainer());
 
+        // Clear controllers whose finish() IPC was already sent before starting a new gesture.
+        mPerDisplayRepository.forEach(false, taskAnimationManager -> {
+            if (taskAnimationManager.mController != null
+                    && taskAnimationManager.mController.isFinishRequested()) {
+                taskAnimationManager.cleanUpStaleRecentsAnimation();
+            }
+        });
+
         // Notify if recents animation is still running
         if (mController != null) {
             String msg = "New recents animation started before old animation completed";
@@ -609,10 +617,10 @@ public class TaskAnimationManager implements RecentsAnimationCallbacks.RecentsAn
     }
 
     /**
-     * @return whether there is a recents animation running.
+     * @return whether there is an active recents animation that has not been requested to finish.
      */
     public boolean isRecentsAnimationRunning() {
-        return mController != null;
+        return mController != null && !mController.isFinishRequested();
     }
 
     void onLauncherDestroyed() {
@@ -643,6 +651,35 @@ public class TaskAnimationManager implements RecentsAnimationCallbacks.RecentsAn
                 mLauncherDestroyCallbackSet = false;
             }
         });
+    }
+
+    /**
+     * Synchronously clears a dangling controller/callbacks reference when finish has already been
+     * requested or a non-Recents app launch supersedes the previous home/recents transition.
+     */
+    @UiThread
+    public void cleanUpStaleRecentsAnimation() {
+        if (mController == null || mCallbacks == null) {
+            return;
+        }
+        final RecentsAnimationController controller = mController;
+        if (mLastGestureState != null) {
+            final BaseContainerInterface containerInterface =
+                    mLastGestureState.getContainerInterface();
+            TaskbarInteractor taskbarInteractor = containerInterface != null
+                    ? containerInterface.getTaskbarInteractor() : null;
+            if (taskbarInteractor != null) {
+                taskbarInteractor.setSkipLauncherVisibilityChange(false);
+            }
+            if (mLastGestureState.isRecentsAnimationRunning()) {
+                if (controller.isFinishRequested()) {
+                    mLastGestureState.onRecentsAnimationFinished(controller);
+                } else {
+                    mLastGestureState.onRecentsAnimationCanceled(/* thumbnailDatas= */ null);
+                }
+            }
+        }
+        cleanUpRecentsAnimation(mCallbacks);
     }
 
     /**

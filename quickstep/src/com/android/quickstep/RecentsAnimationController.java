@@ -222,6 +222,13 @@ public class RecentsAnimationController {
     }
 
     /**
+     * @return whether finishing the controller has already been requested.
+     */
+    public boolean isFinishRequested() {
+        return mFinishRequested;
+    }
+
+    /**
      * RecentsAnimationListeners can check this in onRecentsAnimationFinished() to determine whether
      * the animation was finished to launcher vs an app.
      */
