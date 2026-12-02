@@ -610,6 +610,15 @@ class RecentsViewUtils(private val recentsView: RecentsView<*, *>) : DesktopVisi
         return false
     }
 
+    fun onStubTaskViewAdded(stubView: TaskView) {
+        with(recentsView) {
+            if (enableOverviewIconMenu()) {
+                stubView.layoutDirection = if (isRtl) LAYOUT_DIRECTION_LTR else LAYOUT_DIRECTION_RTL
+            }
+            notifyTaskMenuRotationChanged()
+        }
+    }
+
     fun updateChildTaskOrientations() {
         with(recentsView) {
             taskViews.forEach { it.setOrientationState(mOrientationState) }
@@ -618,13 +627,16 @@ class RecentsViewUtils(private val recentsView: RecentsView<*, *>) : DesktopVisi
                     it.layoutDirection = if (isRtl) LAYOUT_DIRECTION_LTR else LAYOUT_DIRECTION_RTL
                 }
             }
-
-            // Return when it's not fake landscape
-            if (mOrientationState.isRecentsActivityRotationAllowed) return@with
-
-            // Rotation is supported on phone (details at b/254198019#comment4)
-            getTaskMenu()?.onRotationChanged()
+            notifyTaskMenuRotationChanged()
         }
+    }
+
+    private fun notifyTaskMenuRotationChanged() {
+        // Return when it's not fake landscape
+        if (recentsView.mOrientationState.isRecentsActivityRotationAllowed) return
+
+        // Rotation is supported on phone (details at b/254198019#comment4)
+        getTaskMenu()?.onRotationChanged()
     }
 
     fun updateCentralTask() {

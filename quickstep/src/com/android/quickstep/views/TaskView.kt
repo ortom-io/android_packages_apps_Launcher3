@@ -912,16 +912,22 @@ constructor(
     override fun onAttachedToWindow() =
         traceSection("TaskView.onAttachedToWindow") {
             super.onAttachedToWindow()
-            if (enableRefactorTaskThumbnail()) {
-                // TaskView binds the ViewModel during onBind, and unbinds it in onRecycle. So it
-                // should start listening here.
-                // TV Lifecycle: onBind -> onAttachedToWindow -> onDetachFromWindow -> onRecycle
-                coroutineJobs +=
-                    coroutineScope.launch(dispatcherProvider.main) {
-                        viewModel!!.state.collectLatest(::updateTaskViewState)
-                    }
-            }
+            // TaskView binds the ViewModel during onBind, and unbinds it in onRecycle. So it
+            // should start listening here.
+            // TV Lifecycle: onBind -> onAttachedToWindow -> onDetachFromWindow -> onRecycle
+            ensureStateCollectionStarted()
         }
+
+    /** Restarts [viewModel] state collection when attached if jobs were cancelled on reset. */
+    open fun ensureStateCollectionStarted() {
+        val vm = viewModel ?: return
+        if (enableRefactorTaskThumbnail() && isAttachedToWindow && coroutineJobs.isEmpty()) {
+            coroutineJobs +=
+                coroutineScope.launch(dispatcherProvider.main) {
+                    vm.state.collectLatest(::updateTaskViewState)
+                }
+        }
+    }
 
     private fun updateTaskViewState(state: TaskTileUiState) =
         traceSection("TaskView.updateTaskViewState") {
