@@ -1218,9 +1218,11 @@ constructor(
         }
         this.nonGridScale = nonGridScale
         this.boxTranslationY = boxTranslationY
-        updateLayoutParams<ViewGroup.LayoutParams> {
-            width = expectedWidth
-            height = expectedHeight
+        if (layoutParams.width != expectedWidth || layoutParams.height != expectedHeight) {
+            updateLayoutParams<ViewGroup.LayoutParams> {
+                width = expectedWidth
+                height = expectedHeight
+            }
         }
         updateThumbnailSize()
     }

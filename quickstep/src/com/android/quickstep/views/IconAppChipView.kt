@@ -184,6 +184,26 @@ constructor(
         )
 
     private var focusAnimator: AnimatorSet? = null
+    private var lastOrientationStateId = -1
+    private var lastOrientationLayoutDir = -1
+    private var lastOrientationMaxWidth = -1
+    private val collapsedOutlineProvider =
+        object : ViewOutlineProvider() {
+            val mRtlAppliedOutlineBounds: Rect = Rect()
+
+            override fun getOutline(view: View, outline: Outline) {
+                mRtlAppliedOutlineBounds.set(backgroundRelativeLtrLocation)
+                if (isLayoutRtl) {
+                    val width = width
+                    mRtlAppliedOutlineBounds.left = width - backgroundRelativeLtrLocation.right
+                    mRtlAppliedOutlineBounds.right = width - backgroundRelativeLtrLocation.left
+                }
+                outline.setRoundRect(
+                    mRtlAppliedOutlineBounds,
+                    cornerRadius.toFloat(),
+                )
+            }
+        }
 
     init {
         isHapticFeedbackEnabled = !Flags.msdlFeedback()
@@ -266,6 +286,24 @@ constructor(
     fun setIconOrientation(orientationState: RecentsOrientedState) {
         val orientationHandler = orientationState.orientationHandler
         isLayoutNaturalToLauncher = orientationHandler.isLayoutNaturalToLauncher
+        val stateId = orientationState.stateId
+        val layoutDir = layoutDirection
+        val chipWidth = getChipWidth()
+        if (
+            status == AppChipStatus.Collapsed &&
+                lastOrientationStateId == stateId &&
+                lastOrientationLayoutDir == layoutDir &&
+                lastOrientationMaxWidth == maxWidth &&
+                layoutParams.width == chipWidth &&
+                layoutParams.height == expandedMenuDefaultHeight &&
+                outlineProvider === collapsedOutlineProvider
+        ) {
+            return
+        }
+        lastOrientationStateId = stateId
+        lastOrientationLayoutDir = layoutDir
+        lastOrientationMaxWidth = maxWidth
+
         // Layout params for anchor view
         val anchorLayoutParams = menuAnchorView!!.layoutParams as LayoutParams
         if (orientationHandler.isLayoutNaturalToLauncher) {
@@ -280,7 +318,7 @@ constructor(
 
         // Layout Params for the Menu View (this)
         val iconMenuParams = layoutParams as LayoutParams
-        iconMenuParams.width = getChipWidth()
+        iconMenuParams.width = chipWidth
         iconMenuParams.height = expandedMenuDefaultHeight
         orientationHandler.setIconAppChipMenuParams(
             this,
@@ -293,23 +331,9 @@ constructor(
         // Layout params for the background
         val collapsedBackgroundBounds = getCollapsedBackgroundLtrBounds()
         backgroundRelativeLtrLocation.set(collapsedBackgroundBounds)
-        outlineProvider =
-            object : ViewOutlineProvider() {
-                val mRtlAppliedOutlineBounds: Rect = Rect()
-
-                override fun getOutline(view: View, outline: Outline) {
-                    mRtlAppliedOutlineBounds.set(backgroundRelativeLtrLocation)
-                    if (isLayoutRtl) {
-                        val width = width
-                        mRtlAppliedOutlineBounds.left = width - backgroundRelativeLtrLocation.right
-                        mRtlAppliedOutlineBounds.right = width - backgroundRelativeLtrLocation.left
-                    }
-                    outline.setRoundRect(
-                        mRtlAppliedOutlineBounds,
-                        resources.getDimension(R.dimen.app_chip_round_corner_radius),
-                    )
-                }
-            }
+        if (outlineProvider !== collapsedOutlineProvider) {
+            outlineProvider = collapsedOutlineProvider
+        }
 
         // Layout Params for the Icon View
         val iconParams = iconView!!.layoutParams as LayoutParams
@@ -421,6 +445,7 @@ constructor(
         viewTranslationY[INDEX_MENU_TRANSLATION]
 
     internal fun revealAnim(isRevealing: Boolean, animated: Boolean = true): AnimatorSet {
+        lastOrientationStateId = -1
         cancelInProgressAnimations()
         val collapsedBackgroundBounds = getCollapsedBackgroundLtrBounds()
         val expandedBackgroundBounds = getExpandedBackgroundLtrBounds()
@@ -532,6 +557,7 @@ constructor(
      *   [calculateCollapsedTextWidth].
      */
     private fun updateChipSize() {
+        lastOrientationStateId = -1
         val chipWidth = getChipWidth()
         when (status) {
             AppChipStatus.Expanded -> {
@@ -636,6 +662,7 @@ constructor(
     }
 
     fun reset() {
+        lastOrientationStateId = -1
         setText(null)
         setDrawable(null)
     }

@@ -62,6 +62,7 @@ class IconView : View {
 
     /** Sets the size of the icon drawable. */
     fun setDrawableSize(iconWidth: Int, iconHeight: Int) {
+        if (drawableWidth == iconWidth && drawableHeight == iconHeight) return
         drawableWidth = iconWidth
         drawableHeight = iconHeight
         drawable?.let { setDrawableSizeInternal(width, height) }
