@@ -96,6 +96,7 @@ import android.os.IBinder;
 import android.os.IRemoteCallback;
 import android.os.Looper;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.view.IRemoteAnimationRunner;
 import android.window.IRemoteTransitionFinishedCallback;
 import android.window.TransitionInfo;
@@ -273,6 +274,7 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
 
     @Nullable
     private ActiveClosingTask mActiveClosingTask;
+    private volatile long mLastLaunchRequestUptimeMs;
 
     private DeviceProfile mDeviceProfile;
 
@@ -376,6 +378,8 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
     public ActivityOptionsWrapper getActivityLaunchOptions(View v, ItemInfo itemInfo) {
         boolean fromRecents = isLaunchingFromRecents(v, null /* targets */);
         RunnableList onEndCallback = new RunnableList();
+        mLastLaunchRequestUptimeMs = SystemClock.uptimeMillis();
+        onEndCallback.add(() -> mLastLaunchRequestUptimeMs = 0L);
 
         // Handle the case where an already visible task is launched which results in no transition
         TaskRestartedDuringLaunchListener restartedListener =
@@ -812,6 +816,16 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
 
     public boolean hasActiveLaunch() {
         return !mRegisteredTaskStackChangeListener.isEmpty();
+    }
+
+    /**
+     * @return whether an app launch from Launcher is currently pending or animating open.
+     */
+    public boolean isOpeningTransitionActive() {
+        final long launchRequestMs = mLastLaunchRequestUptimeMs;
+        return launchRequestMs > 0L
+                && hasActiveLaunch()
+                && SystemClock.uptimeMillis() - launchRequestMs < 550L;
     }
 
     public void setActiveClosingTask(@Nullable ActiveClosingTask closingTask) {
@@ -1642,6 +1656,7 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
             mActiveClosingTask = null;
             closingTask.springAnim.end();
         }
+        mLastLaunchRequestUptimeMs = 0L;
         unregisterRemoteAnimations();
         unregisterRemoteTransitions();
         mLauncher.removeOnDeviceProfileChangeListener(this);

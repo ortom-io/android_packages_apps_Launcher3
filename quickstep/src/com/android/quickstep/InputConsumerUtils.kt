@@ -564,7 +564,8 @@ object InputConsumerUtils {
         val launcherResumedThroughShellTransition =
             containerInterface.isResumed() &&
                 !previousGestureState.isRecentsAnimationRunning &&
-                !desktopState.shouldShowHomeBehindDesktop
+                !desktopState.shouldShowHomeBehindDesktop &&
+                !containerInterface.isOpeningTransitionActive()
 
         // If a task fragment within Launcher is resumed
         val launcherChildActivityResumed =

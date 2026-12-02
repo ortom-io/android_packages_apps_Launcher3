@@ -1513,6 +1513,12 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
     }
 
     @Override
+    public boolean isOpeningTransitionActive() {
+        QuickstepTransitionManager transitionManager = getAppTransitionManager();
+        return transitionManager != null && transitionManager.isOpeningTransitionActive();
+    }
+
+    @Override
     public void dispatchDeviceProfileChanged() {
         super.dispatchDeviceProfileChanged();
         Trace.instantForTrack(TRACE_TAG_APP, "QuickstepLauncher#DeviceProfileChanged",

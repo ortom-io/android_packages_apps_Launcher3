@@ -107,6 +107,14 @@ public abstract class BaseContainerInterface<STATE_TYPE extends BaseState<STATE_
     public abstract boolean isResumed();
 
     public abstract boolean isStarted();
+
+    /**
+     * @return true when an app opening transition from this container is pending or active.
+     */
+    public boolean isOpeningTransitionActive() {
+        return false;
+    }
+
     public boolean deferStartingActivity(
             @NonNull RecentsAnimationDeviceState deviceState, MotionEvent ev) {
         final TaskbarInteractor interactor = getTaskbarInteractor();

@@ -91,7 +91,7 @@ public abstract class AbstractStateChangeTouchController
     @Override
     public boolean onControllerInterceptTouchEvent(MotionEvent ev) {
         if (ev.getAction() == MotionEvent.ACTION_DOWN) {
-            mNoIntercept = !canInterceptTouch(ev);
+            mNoIntercept = mLauncher.isOpeningTransitionActive() || !canInterceptTouch(ev);
             if (mNoIntercept) {
                 return false;
             }
@@ -124,7 +124,9 @@ public abstract class AbstractStateChangeTouchController
                     directionsToDetectScroll, ignoreSlopWhenSettling);
         }
 
-        if (mNoIntercept) {
+        if (mNoIntercept || mDetector.abortPendingInterceptIf(
+                mLauncher.isOpeningTransitionActive())) {
+            mNoIntercept = true;
             return false;
         }
 

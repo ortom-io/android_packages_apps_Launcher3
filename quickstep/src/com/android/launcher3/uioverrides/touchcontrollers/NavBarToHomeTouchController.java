@@ -95,7 +95,7 @@ public class NavBarToHomeTouchController implements TouchController,
     public final boolean onControllerInterceptTouchEvent(MotionEvent ev) {
         if (ev.getAction() == MotionEvent.ACTION_DOWN) {
             mStartState = mLauncher.getStateManager().getState();
-            mNoIntercept = !canInterceptTouch(ev);
+            mNoIntercept = mLauncher.isOpeningTransitionActive() || !canInterceptTouch(ev);
             if (mNoIntercept) {
                 return false;
             }
@@ -103,7 +103,9 @@ public class NavBarToHomeTouchController implements TouchController,
                     false /* ignoreSlop */);
         }
 
-        if (mNoIntercept) {
+        if (mNoIntercept || mSwipeDetector.abortPendingInterceptIf(
+                mLauncher.isOpeningTransitionActive())) {
+            mNoIntercept = true;
             return false;
         }
 
