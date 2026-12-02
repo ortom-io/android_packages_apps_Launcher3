@@ -117,7 +117,7 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
         mContainer.getRootView().setForceHideBackArrow(true);
 
         if (mHandOffAnimationToHome || !canUseWorkspaceView || appCanEnterPip || mIsSwipeForSplit) {
-            return new LauncherHomeAnimationFactory() {
+            return new LauncherHomeAnimationFactory(appCanEnterPip) {
 
                 @Nullable
                 @Override
@@ -342,6 +342,15 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
     }
 
     private class LauncherHomeAnimationFactory extends HomeAnimationFactory {
+        private final boolean mForPip;
+
+        LauncherHomeAnimationFactory() {
+            this(false);
+        }
+
+        LauncherHomeAnimationFactory(boolean forPip) {
+            mForPip = forPip;
+        }
 
         /**
          * Returns a view which should be excluded from the Workspace animation, or null if there
@@ -355,11 +364,17 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
         @NonNull
         @Override
         public AnimatorPlaybackController createActivityAnimationToHome() {
-            // Return an empty APC here since we have an non-user controlled animation
-            // to home.
+            // Return an empty APC here since we have a non-user controlled animation
+            // to home (unless entering PiP, which does not run playAtomicAnimation()).
             long accuracy = 2 * Math.max(mDp.getDeviceProperties().getWidthPx(), mDp.getDeviceProperties().getHeightPx());
-            return mContainer.getStateManager().createAnimationToNewWorkspace(
-                    NORMAL, accuracy, StateAnimationConfig.SKIP_ALL_ANIMATIONS);
+            if (mForPip) {
+                return mContainer.getStateManager().createAnimationToNewWorkspace(
+                        NORMAL, accuracy, StateAnimationConfig.SKIP_ALL_ANIMATIONS);
+            }
+            if (mContainer.getStateManager().isInTransition()) {
+                mContainer.getStateManager().cancelAnimation();
+            }
+            return AnimatorPlaybackController.wrap(new AnimatorSet(), accuracy);
         }
 
         @Override

@@ -119,7 +119,12 @@ public abstract class SwipeUpAnimationLogic implements
                                 .getOrientationHandler());
         mDragLengthFactor = (float) dp.getDeviceProperties().getHeightPx() / mTransitionDragLength;
 
-        for (RemoteTargetHandle remoteHandle : mRemoteTargetHandles) {
+        initHandleEndpoints(dp, 0);
+    }
+
+    protected void initHandleEndpoints(DeviceProfile dp, int startIndex) {
+        for (int i = startIndex; i < mRemoteTargetHandles.length; i++) {
+            RemoteTargetHandle remoteHandle = mRemoteTargetHandles[i];
             PendingAnimation pendingAnimation = new PendingAnimation(mTransitionDragLength * 2);
             TaskViewSimulator taskViewSimulator = remoteHandle.getTaskViewSimulator();
             taskViewSimulator.setDp(dp);

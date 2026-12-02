@@ -122,6 +122,11 @@ public class FallbackSwipeHandler extends
     }
 
     @Override
+    protected boolean shouldReinitTransitionEndpoints(DeviceProfile dp) {
+        return super.shouldReinitTransitionEndpoints(dp) || mRunningOverHome;
+    }
+
+    @Override
     protected void initTransitionEndpoints(DeviceProfile dp) {
         super.initTransitionEndpoints(dp);
         if (mRunningOverHome) {

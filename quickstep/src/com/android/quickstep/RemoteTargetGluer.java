@@ -30,6 +30,7 @@ import androidx.annotation.Nullable;
 
 import com.android.launcher3.statehandlers.DesktopVisibilityController;
 import com.android.quickstep.util.AnimatorControllerWithResistance;
+import com.android.quickstep.util.RecentsOrientedState;
 import com.android.quickstep.util.TaskViewSimulator;
 import com.android.quickstep.util.TransformParams;
 import com.android.wm.shell.shared.GroupedTaskInfo;
@@ -49,9 +50,12 @@ import java.util.List;
 public class RemoteTargetGluer {
     private static final String TAG = "RemoteTargetGluer";
 
-    // This is the default number of handles to create when we don't know how many tasks are running
-    // (e.g. if we're in split screen). Allocate extra for potential tasks overlaid, like volume.
+    // Default handles for split/unknown tasks (allows potential overlaid tasks like volume).
     private static final int DEFAULT_NUM_HANDLES = 10;
+    private static final int FULLSCREEN_DEFAULT_NUM_HANDLES = 2;
+    @Nullable private final Context mContext;
+    @Nullable private final BaseContainerInterface mSizingStrategy;
+    private final boolean mForDesktop;
     private RemoteTargetHandle[] mRemoteTargetHandles;
     private SplitBounds mSplitBounds;
 
@@ -60,6 +64,9 @@ public class RemoteTargetGluer {
      */
     public RemoteTargetGluer(Context context, BaseContainerInterface sizingStrategy,
             RemoteAnimationTargets targets, boolean forDesktop) {
+        mContext = context;
+        mSizingStrategy = sizingStrategy;
+        mForDesktop = forDesktop;
         mRemoteTargetHandles = createHandles(context, sizingStrategy, forDesktop,
                 targets.apps.length);
     }
@@ -70,9 +77,12 @@ public class RemoteTargetGluer {
      */
     public RemoteTargetGluer(Context context, BaseContainerInterface sizingStrategy,
             @Nullable GroupedTaskInfo groupedTaskInfo) {
+        mContext = context;
+        mSizingStrategy = sizingStrategy;
         if (enableMultipleDesktops(context)) {
             if (groupedTaskInfo != null && groupedTaskInfo.isBaseType(GroupedTaskInfo.TYPE_DESK)) {
                 // Allocate +1 to account for the DesktopWallpaperActivity added to the desk.
+                mForDesktop = true;
                 int numHandles = groupedTaskInfo.getTaskInfoList().size() + 1;
                 mRemoteTargetHandles = createHandles(context, sizingStrategy,
                         /* forDesktop =  */ true, numHandles);
@@ -83,6 +93,7 @@ public class RemoteTargetGluer {
                     .getVisibleDesktopTasksCountDeprecated();
             if (visibleTasksCount > 0) {
                 // Allocate +1 to account for the DesktopWallpaperActivity added to the desk.
+                mForDesktop = true;
                 int numHandles = visibleTasksCount + 1;
                 mRemoteTargetHandles = createHandles(context, sizingStrategy,
                         /* forDesktop = */ true, numHandles);
@@ -90,16 +101,24 @@ public class RemoteTargetGluer {
             }
         }
 
-        // Assume 2 handles needed for split, scale down as needed later on when we actually
-        // get remote targets
+        mForDesktop = false;
+        // Non-split fullscreen apps need at most app + 1 overlay; resizeRemoteTargetHandles()
+        // expands dynamically if more targets arrive.
+        final int initialHandles = (groupedTaskInfo != null
+                && groupedTaskInfo.isBaseType(GroupedTaskInfo.TYPE_FULLSCREEN))
+                ? FULLSCREEN_DEFAULT_NUM_HANDLES
+                : DEFAULT_NUM_HANDLES;
         mRemoteTargetHandles = createHandles(context, sizingStrategy, /* forDesktop = */ false,
-                DEFAULT_NUM_HANDLES);
+                initialHandles);
     }
 
     /*
      * Use this constructor if you have an existing array of RemoteTargetHandles you want to glue.
      */
     public RemoteTargetGluer(RemoteTargetHandle[] handles) {
+        mContext = null;
+        mSizingStrategy = null;
+        mForDesktop = false;
         mRemoteTargetHandles = handles;
     }
 
@@ -167,24 +186,21 @@ public class RemoteTargetGluer {
         Log.d(TAG, "containsSplitTargets? " + containsSplitTargets + " handleLength: " +
                 mRemoteTargetHandles.length + " appsLength: " + targets.apps.length);
 
-        if (mRemoteTargetHandles.length == 1) {
+        if (!containsSplitTargets) {
             resizeRemoteTargetHandles(targets);
-            // Single fullscreen app
-
-            // If we're not in split screen, the splitIds count doesn't really matter since we
-            // should always hit this case.
-            setRemoteTargetHandle(mRemoteTargetHandles[0],
-                    targets,
-                    targets.apps.length > 0 ? targets.apps[0] : null,
-                    /* targetsToExclude = */ null, /* transitionInfo = */ null,
-                    /* splitBounds = */ null);
-        } else if (!containsSplitTargets) {
-            resizeRemoteTargetHandles(targets);
-            // Single App + Assistant
-            for (int i = 0; i < mRemoteTargetHandles.length; i++) {
-                setRemoteTargetHandle(mRemoteTargetHandles[i],
-                        targets, targets.apps[i], /* targetsToExclude = */ null,
-                        /* transitionInfo = */ null, /* splitBounds = */ null);
+            if (mRemoteTargetHandles.length == 1) {
+                setRemoteTargetHandle(mRemoteTargetHandles[0],
+                        targets,
+                        targets.apps.length > 0 ? targets.apps[0] : null,
+                        /* targetsToExclude = */ null, /* transitionInfo = */ null,
+                        /* splitBounds = */ null);
+            } else {
+                // Single App + Assistant
+                for (int i = 0; i < mRemoteTargetHandles.length; i++) {
+                    setRemoteTargetHandle(mRemoteTargetHandles[i],
+                            targets, targets.apps[i], /* targetsToExclude = */ null,
+                            /* transitionInfo = */ null, /* splitBounds = */ null);
+                }
             }
         } else if (mSplitBounds != null) {
             setSplitRemoteTargetHandles(targets);
@@ -316,7 +332,27 @@ public class RemoteTargetGluer {
         Log.d(TAG, "appCount: " + handleCount + " handleLength: " + mRemoteTargetHandles.length);
         if (handleCount < mRemoteTargetHandles.length) {
             reduceRemoteTargetHandles(handleCount);
+        } else if (handleCount > mRemoteTargetHandles.length
+                && mContext != null && mSizingStrategy != null) {
+            expandRemoteTargetHandles(handleCount);
         }
+    }
+
+    private void expandRemoteTargetHandles(int handleCount) {
+        RemoteTargetHandle[] newHandles = new RemoteTargetHandle[handleCount];
+        System.arraycopy(mRemoteTargetHandles, 0, newHandles, 0, mRemoteTargetHandles.length);
+        RecentsOrientedState baseOrientation = mRemoteTargetHandles.length > 0
+                ? mRemoteTargetHandles[0].mTaskViewSimulator.getOrientationState() : null;
+        for (int i = mRemoteTargetHandles.length; i < handleCount; i++) {
+            RemoteTargetHandle handle = createHandle(mContext, mSizingStrategy, mForDesktop, i);
+            if (baseOrientation != null) {
+                handle.mTaskViewSimulator.getOrientationState().update(
+                        baseOrientation.getRecentsActivityRotation(),
+                        baseOrientation.getDisplayRotation());
+            }
+            newHandles[i] = handle;
+        }
+        mRemoteTargetHandles = newHandles;
     }
 
     /**
