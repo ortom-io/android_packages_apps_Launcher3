@@ -18,6 +18,7 @@ package com.android.launcher3;
 
 import static android.app.ActivityTaskManager.INVALID_TASK_ID;
 import static android.app.WindowConfiguration.ACTIVITY_TYPE_HOME;
+import static android.app.WindowConfiguration.ACTIVITY_TYPE_RECENTS;
 import static android.app.WindowConfiguration.ACTIVITY_TYPE_STANDARD;
 import static android.app.WindowConfiguration.WINDOWING_MODE_MULTI_WINDOW;
 import static android.app.role.RoleManager.ROLE_HOME;
@@ -26,11 +27,14 @@ import static android.view.RemoteAnimationTarget.MODE_CLOSING;
 import static android.view.RemoteAnimationTarget.MODE_OPENING;
 import static android.view.WindowManager.TRANSIT_CHANGE;
 import static android.view.WindowManager.TRANSIT_CLOSE;
+import static android.view.WindowManager.TRANSIT_FLAG_IS_RECENTS;
 import static android.view.WindowManager.TRANSIT_FLAG_KEYGUARD_GOING_AWAY;
 import static android.view.WindowManager.TRANSIT_OPEN;
 import static android.view.WindowManager.TRANSIT_TO_BACK;
 import static android.view.WindowManager.TRANSIT_TO_FRONT;
 import static android.window.StartingWindowInfo.STARTING_WINDOW_TYPE_SPLASH_SCREEN;
+import static android.window.TransitionFilter.CONTAINER_ORDER_TOP;
+import static android.window.TransitionInfo.FLAG_IS_WALLPAPER;
 
 import static com.android.app.animation.Interpolators.AGGRESSIVE_EASE;
 import static com.android.app.animation.Interpolators.DECELERATE_1_5;
@@ -121,6 +125,7 @@ import android.window.TransitionFilter;
 import android.window.TransitionInfo;
 import android.window.WindowAnimationState;
 
+import androidx.annotation.BinderThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
@@ -275,6 +280,10 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
 
     @Nullable
     private ActiveClosingTask mActiveClosingTask;
+    @Nullable
+    private ActiveOpeningTask mActiveOpeningTask;
+    @Nullable
+    private volatile InterruptedOpeningState mInterruptedOpeningState;
     private volatile long mLastLaunchRequestUptimeMs;
 
     private DeviceProfile mDeviceProfile;
@@ -835,6 +844,7 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
             Workspace<?> workspace = mLauncher.getWorkspace();
             Hotseat hotseat = mLauncher.getHotseat();
             workspace.setPivotToScaleWithSelf(hotseat);
+            final ActiveOpeningTask activeOpening = mActiveOpeningTask;
 
             List<View> viewsToAnimate = new ArrayList<>();
             viewsToAnimate.add(workspace);
@@ -876,8 +886,12 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
             });
 
             endListener = () -> {
+                final boolean preserveScale = activeOpening != null
+                        && activeOpening.isPreserveWorkspaceOnCancel();
                 viewsToAnimate.forEach(view -> {
-                    resetContentScale(view);
+                    if (!preserveScale) {
+                        resetContentScale(view);
+                    }
                     view.setLayerType(View.LAYER_TYPE_NONE, null);
 
                     // Reset the cached animation.
@@ -915,14 +929,187 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
         return !mRegisteredTaskStackChangeListener.isEmpty();
     }
 
+    public boolean shouldPreserveWorkspaceForTask(int taskId) {
+        final ActiveOpeningTask opening = mActiveOpeningTask;
+        if (opening != null && opening.isActive() && opening.isFromHomeWorkspace
+                && (taskId == INVALID_TASK_ID || opening.taskId == taskId)) {
+            return true;
+        }
+        final InterruptedOpeningState interrupted = mInterruptedOpeningState;
+        return interrupted != null && interrupted.isFromHomeWorkspace
+                && (taskId == INVALID_TASK_ID || interrupted.taskId == taskId)
+                && SystemClock.uptimeMillis() - interrupted.timestampUptimeMs < 2000L;
+    }
+
+    public boolean hasActiveOpeningTask() {
+        final ActiveOpeningTask opening = mActiveOpeningTask;
+        return opening != null && opening.isActive();
+    }
+
     /**
      * @return whether an app launch from Launcher is currently pending or animating open.
      */
     public boolean isOpeningTransitionActive() {
+        if (hasActiveOpeningTask()) {
+            return true;
+        }
         final long launchRequestMs = mLastLaunchRequestUptimeMs;
         return launchRequestMs > 0L
                 && hasActiveLaunch()
                 && SystemClock.uptimeMillis() - launchRequestMs < 550L;
+    }
+
+    @Nullable
+    public InterruptedOpeningState consumeInterruptedOpeningState(int taskId) {
+        final InterruptedOpeningState state = mInterruptedOpeningState;
+        if (state == null || state.taskId != taskId) {
+            return null;
+        }
+        mInterruptedOpeningState = null;
+        if (SystemClock.uptimeMillis() - state.timestampUptimeMs >= 2000L) {
+            return null;
+        }
+        return state;
+    }
+
+    public void clearActiveOpeningTask(@Nullable ActiveOpeningTask openingTask) {
+        if (openingTask != null && mActiveOpeningTask == openingTask) {
+            mActiveOpeningTask = null;
+        }
+    }
+
+    @Nullable
+    private ActiveOpeningTask createActiveOpeningTask(
+            @Nullable AnimatedSurface surface, boolean launcherClosing) {
+        mInterruptedOpeningState = null;
+        final ActiveOpeningTask openingTask = surface != null
+                ? new ActiveOpeningTask(surface.taskId,
+                        launcherClosing && isLauncherFromHomeWorkspace())
+                : null;
+        mActiveOpeningTask = openingTask;
+        return openingTask;
+    }
+
+    private boolean isLauncherFromHomeWorkspace() {
+        return !mLauncher.isInState(ALL_APPS)
+                && !mLauncher.isInState(OVERVIEW)
+                && !mLauncher.getWorkspace().isOverlayShown();
+    }
+
+    /**
+     * Tracks an in-flight app-opening animation so an overlapping swipe-up gesture can hand off
+     * its live surface transform to the recents transition and continue seamlessly.
+     */
+    public static final class ActiveOpeningTask {
+        public final int taskId;
+        public final boolean isFromHomeWorkspace;
+
+        private final float[] mMatrixValues = new float[9];
+        private final Rect mCrop = new Rect();
+        private final RectF mScreenRect = new RectF();
+        private final RectF mTmpRect = new RectF();
+        private float mWindowCornerRadius;
+        private float mScreenCornerRadius;
+        private float mWindowAlpha = 1f;
+        private float mShadowRadius;
+        private boolean mHasFrame;
+        private boolean mHandedOff;
+        private volatile boolean mPreserveWorkspaceOnCancel;
+        @Nullable
+        private AnimatorSet mRootAnimator;
+
+        public ActiveOpeningTask(int taskId, boolean isFromHomeWorkspace) {
+            this.taskId = taskId;
+            this.isFromHomeWorkspace = isFromHomeWorkspace;
+        }
+
+        public void attachRootAnimator(@NonNull AnimatorSet rootAnimator) {
+            mRootAnimator = rootAnimator;
+        }
+
+        public boolean isActive() {
+            synchronized (this) {
+                return !mHandedOff;
+            }
+        }
+
+        public boolean isPreserveWorkspaceOnCancel() {
+            return mPreserveWorkspaceOnCancel;
+        }
+
+        public synchronized boolean update(@NonNull Matrix matrix, @NonNull Rect crop,
+                float windowCornerRadius, float screenCornerRadius, float windowAlpha,
+                float shadowRadius) {
+            if (mHandedOff) {
+                return false;
+            }
+            matrix.getValues(mMatrixValues);
+            mCrop.set(crop);
+            mTmpRect.set(crop);
+            matrix.mapRect(mTmpRect);
+            mScreenRect.set(mTmpRect);
+            mWindowCornerRadius = windowCornerRadius;
+            mScreenCornerRadius = screenCornerRadius;
+            mWindowAlpha = windowAlpha;
+            mShadowRadius = shadowRadius;
+            mHasFrame = !mScreenRect.isEmpty() && !mCrop.isEmpty();
+            return true;
+        }
+
+        @Nullable
+        public synchronized InterruptedOpeningState tryHandoff() {
+            if (mHandedOff || !mHasFrame) {
+                return null;
+            }
+            mHandedOff = true;
+            mPreserveWorkspaceOnCancel = isFromHomeWorkspace;
+            return new InterruptedOpeningState(
+                    taskId,
+                    mMatrixValues.clone(),
+                    new Rect(mCrop),
+                    new RectF(mScreenRect),
+                    mWindowCornerRadius,
+                    mScreenCornerRadius,
+                    mWindowAlpha,
+                    mShadowRadius,
+                    isFromHomeWorkspace,
+                    SystemClock.uptimeMillis());
+        }
+
+        public void cancelRootAnimator() {
+            if (mRootAnimator != null) {
+                mRootAnimator.cancel();
+            }
+        }
+    }
+
+    /** Immutable snapshot of an interrupted app opening animation consumed by swipe-up handling. */
+    public static final class InterruptedOpeningState {
+        public final int taskId;
+        public final float[] matrixValues;
+        public final Rect crop;
+        public final RectF screenRect;
+        public final float windowCornerRadius;
+        public final float screenCornerRadius;
+        public final float windowAlpha;
+        public final float shadowRadius;
+        public final boolean isFromHomeWorkspace;
+        public final long timestampUptimeMs;
+
+        InterruptedOpeningState(int taskId, float[] matrixValues, Rect crop, RectF screenRect,
+                float windowCornerRadius, float screenCornerRadius, float windowAlpha,
+                float shadowRadius, boolean isFromHomeWorkspace, long timestampUptimeMs) {
+            this.taskId = taskId;
+            this.matrixValues = matrixValues;
+            this.crop = crop;
+            this.screenRect = screenRect;
+            this.windowCornerRadius = windowCornerRadius;
+            this.screenCornerRadius = screenCornerRadius;
+            this.windowAlpha = windowAlpha;
+            this.shadowRadius = shadowRadius;
+            this.isFromHomeWorkspace = isFromHomeWorkspace;
+            this.timestampUptimeMs = timestampUptimeMs;
+        }
     }
 
     public void setActiveClosingTask(@Nullable ActiveClosingTask closingTask) {
@@ -1065,6 +1252,7 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
         final int[] bottomInsetPos = new int[]{
                 mSystemUiProxy.getHomeVisibilityState().getNavbarInsetPosition()};
         final AnimatedSurface surface = openingSurfaces.getFirstAppSurface();
+        final ActiveOpeningTask openingTask = createActiveOpeningTask(surface, launcherClosing);
         RectF resumedClosingRect = null;
         float resumedClosingRadius = 0f;
         float resumedClosingWindowAlpha = 0f;
@@ -1198,6 +1386,7 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
 
             @Override
             public void onAnimationEnd(Animator animation) {
+                clearActiveOpeningTask(openingTask);
                 if (v instanceof BubbleTextView) {
                     ((BubbleTextView) v).setStayPressed(false);
                 }
@@ -1256,7 +1445,6 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
             public void onUpdate(float percent, boolean initOnly) {
                 if (cropToInset && bottomInsetPos[0] != mSystemUiProxy.getHomeVisibilityState()
                         .getNavbarInsetPosition()) {
-                    final AnimatedSurface surface = openingSurfaces.getFirstAppSurface();
                     bottomInsetPos[0] = mSystemUiProxy.getHomeVisibilityState()
                             .getNavbarInsetPosition();
                     final Rect bounds = surface != null
@@ -1358,6 +1546,11 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                             matrix.postTranslate(windowTransX0, windowTransY0);
                         }
 
+                        if (openingTask != null && !openingTask.update(
+                                matrix, crop, mWindowRadius.value, mWindowRadius.value * scale,
+                                1f - mIconAlpha.value, mShadowRadius.value)) {
+                            return;
+                        }
                         floatingView.update(mIconAlpha.value, floatingIconBounds, percent, 0f,
                                 mWindowRadius.value * scale, true /* isOpening */);
                         builder.setMatrix(matrix)
@@ -1447,6 +1640,8 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                 wallpaperSurfaces, nonAppSurfaces, AnimatedSurface.Mode.OPENING);
 
         AnimatedSurface openingSurface = openingSurfaces.getFirstAppSurface();
+        final ActiveOpeningTask openingTask =
+                createActiveOpeningTask(openingSurface, launcherClosing);
         if (mActiveClosingTask != null) {
             if (openingSurface != null && openingSurface.taskId == mActiveClosingTask.taskId) {
                 ActiveClosingTask closingTask = mActiveClosingTask;
@@ -1500,10 +1695,24 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                 if (mIsAppLaunchBlurEnabled) {
                     resetScrim(surfaceApplier, scrimLayer);
                 }
+                clearActiveOpeningTask(openingTask);
                 openingSurfaces.release();
             }
         });
         floatingView.setFastFinishRunnable(animatorSet::end);
+
+        if (openingTask != null) {
+            final float initScale = widgetBackgroundBounds.width()
+                    / Math.max(1, windowTargetBounds.width());
+            appWindowCrop.set(0, 0, windowTargetBounds.width(),
+                    Math.round(widgetBackgroundBounds.height() / Math.max(0.01f, initScale)));
+            matrix.setTranslate(widgetBackgroundBounds.left, widgetBackgroundBounds.top);
+            matrix.postScale(initScale, initScale,
+                    widgetBackgroundBounds.left, widgetBackgroundBounds.top);
+            openingTask.update(matrix, appWindowCrop,
+                    initialWindowRadius / Math.max(0.01f, initScale),
+                    initialWindowRadius, 0f /* alpha */, 0f /* shadowRadius */);
+        }
 
         appAnimator.addUpdateListener(new MultiValueUpdateListener(mOpeningInterpolator) {
             float mAppWindowScale = 1;
@@ -1558,6 +1767,11 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                     AnimatedSurface surface = appSurfaces[i];
                     SurfaceProperties builder = transaction.forSurface(surface.leash);
                     if (AnimatedSurfaceUtils.isOpening(surface)) {
+                        if (openingTask != null && !openingTask.update(
+                                matrix, appWindowCrop, mWindowRadius.value / mAppWindowScale,
+                                mWindowRadius.value, mPreviewAlpha.value, 0f)) {
+                            return;
+                        }
                         floatingView.update(widgetBackgroundBounds, floatingViewAlpha,
                                 mWidgetForegroundAlpha.value, mWidgetFallbackBackgroundAlpha.value,
                                 mCornerRadiusProgress.value);
@@ -1811,6 +2025,8 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
             mActiveClosingTask = null;
             closingTask.springAnim.end();
         }
+        mActiveOpeningTask = null;
+        mInterruptedOpeningState = null;
         mLastLaunchRequestUptimeMs = 0L;
         unregisterRemoteAnimations();
         unregisterRemoteTransitions();
@@ -2553,6 +2769,8 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
 
         private final View mV;
         private final RunnableList mOnEndCallback;
+        @Nullable
+        private volatile ActiveOpeningTask mOpeningTask;
 
         AppLaunchAnimationRunner(View v, RunnableList onEndCallback) {
             mV = v;
@@ -2594,6 +2812,10 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                 addCujInstrumentation(anim, Cuj.CUJ_LAUNCHER_APP_LAUNCH_FROM_ICON);
                 skipFirstFrame = false;
             }
+            mOpeningTask = mActiveOpeningTask;
+            if (mOpeningTask != null) {
+                mOpeningTask.attachRootAnimator(anim);
+            }
 
             if (launcherClosing) {
                 anim.addListener(mForceInvisibleListener);
@@ -2623,6 +2845,71 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
             if (taskbarStashAnimation != null && anim.isStarted()) {
                 taskbarStashAnimation.start();
             }
+        }
+
+        @BinderThread
+        @Override
+        public boolean onMergeAnimation(@NonNull IBinder transition, @NonNull TransitionInfo info,
+                @NonNull SurfaceControl.Transaction finishTransaction) {
+            final ActiveOpeningTask openingTask = mOpeningTask;
+            if (openingTask == null || (info.getFlags() & TRANSIT_FLAG_IS_RECENTS) == 0) {
+                return false;
+            }
+            TransitionInfo.Change appChange = null;
+            TransitionInfo.Change homeChange = null;
+            TransitionInfo.Change wallpaperChange = null;
+            for (int i = 0; i < info.getChanges().size(); i++) {
+                final TransitionInfo.Change change = info.getChanges().get(i);
+                final int mode = change.getMode();
+                final boolean isClosing = mode == TRANSIT_CLOSE || mode == TRANSIT_TO_BACK;
+                final boolean isOpening = mode == TRANSIT_OPEN || mode == TRANSIT_TO_FRONT;
+                if (change.hasFlags(FLAG_IS_WALLPAPER)) {
+                    wallpaperChange = change;
+                    continue;
+                }
+                if (change.getTaskInfo() == null) {
+                    continue;
+                }
+                final int activityType = change.getTaskInfo().topActivityType;
+                if (isOpening && (activityType == ACTIVITY_TYPE_HOME
+                        || activityType == ACTIVITY_TYPE_RECENTS)) {
+                    homeChange = change;
+                } else if (isClosing && change.getTaskInfo().taskId == openingTask.taskId) {
+                    appChange = change;
+                }
+            }
+            if (appChange == null || homeChange == null) {
+                return false;
+            }
+            final InterruptedOpeningState handoff = openingTask.tryHandoff();
+            if (handoff == null) {
+                return false;
+            }
+            mInterruptedOpeningState = handoff;
+            finishTransaction.show(homeChange.getLeash());
+            if (wallpaperChange != null) {
+                finishTransaction.show(wallpaperChange.getLeash());
+            }
+            final SurfaceControl appLeash = appChange.getLeash();
+            final Matrix matrix = new Matrix();
+            matrix.setValues(handoff.matrixValues);
+            finishTransaction.show(appLeash);
+            finishTransaction.setMatrix(appLeash, matrix, new float[9]);
+            finishTransaction.setWindowCrop(appLeash, handoff.crop);
+            finishTransaction.setCornerRadius(appLeash, handoff.windowCornerRadius);
+            finishTransaction.setAlpha(appLeash, handoff.windowAlpha);
+            if (handoff.shadowRadius > 0f) {
+                finishTransaction.setShadowRadius(appLeash, handoff.shadowRadius);
+            }
+            mSystemUiProxy.setRecentsLaunchHandoff(
+                    transition, handoff.taskId, handoff.matrixValues, handoff.crop,
+                    handoff.windowCornerRadius, handoff.windowAlpha, handoff.shadowRadius);
+            mHandler.post(() -> {
+                clearActiveOpeningTask(openingTask);
+                openingTask.cancelRootAnimator();
+                mOnEndCallback.executeAllAndDestroy();
+            });
+            return true;
         }
 
         @Override

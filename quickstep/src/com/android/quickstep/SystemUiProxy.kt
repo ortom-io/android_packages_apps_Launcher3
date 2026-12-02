@@ -1328,6 +1328,32 @@ constructor(
         return false
     }
 
+    /**
+     * Registers an interrupted app-launch surface state so the incoming recents transition starts
+     * from the live leash transform and keeps home visible.
+     */
+    fun setRecentsLaunchHandoff(
+        transitionToken: IBinder,
+        taskId: Int,
+        matrixValues: FloatArray,
+        crop: Rect,
+        cornerRadius: Float,
+        alpha: Float,
+        shadowRadius: Float,
+    ) {
+        executeWithErrorLog({ "Error setting recents launch handoff via shell" }) {
+            recentTasks?.setRecentsLaunchHandoff(
+                transitionToken,
+                taskId,
+                matrixValues,
+                crop,
+                cornerRadius,
+                alpha,
+                shadowRadius,
+            )
+        }
+    }
+
     private class RecentsAnimationListenerStub(val listener: RecentsAnimationListener) :
         IRecentsAnimationRunner.Stub() {
         override fun onAnimationStart(

@@ -26,11 +26,15 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.AnimatorSet;
 import android.content.Context;
 import android.os.Handler;
+import android.os.IBinder;
 import android.util.Log;
 import android.view.IRemoteAnimationFinishedCallback;
 import android.view.RemoteAnimationTarget;
+import android.view.SurfaceControl;
+import android.window.TransitionInfo;
 
 import androidx.annotation.BinderThread;
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.UiThread;
 
@@ -110,6 +114,20 @@ public class LauncherAnimationRunner extends RemoteAnimationRunnerCompat {
             mAnimationResult.finish();
             mAnimationResult = null;
         }
+    }
+
+    /**
+     * Called on a binder thread when an incoming transition requests to merge into this transition.
+     */
+    @BinderThread
+    @Override
+    public boolean onMergeAnimation(@NonNull IBinder transition, @NonNull TransitionInfo info,
+            @NonNull SurfaceControl.Transaction finishTransaction) {
+        if (getFactory().onMergeAnimation(transition, info, finishTransaction)) {
+            postAsyncCallback(mHandler, this::finishExistingAnimation);
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -229,6 +247,17 @@ public class LauncherAnimationRunner extends RemoteAnimationRunnerCompat {
                 RemoteAnimationTarget[] wallpaperTargets,
                 RemoteAnimationTarget[] nonAppTargets,
                 LauncherAnimationRunner.AnimationResult result);
+
+        /**
+         * Called on a binder thread when an incoming transition wants to merge into this runner.
+         * Implementations may populate {@code finishTransaction}, hand off live animation state,
+         * and schedule cancellation cleanly on the UI thread before returning {@code true}.
+         */
+        @BinderThread
+        default boolean onMergeAnimation(@NonNull IBinder transition, @NonNull TransitionInfo info,
+                @NonNull SurfaceControl.Transaction finishTransaction) {
+            return false;
+        }
 
         /**
          * Called when the animation is cancelled. This can happen with or without

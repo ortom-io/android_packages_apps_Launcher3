@@ -201,6 +201,9 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
                 // seen morphing into the icon shape. But before the threshold, we want to limit
                 // the alpha to reduce the blur effect behind the window.
                 float iconAlpha = Interpolators.clampToProgress(progress, 0f, windowAlphaThreshold);
+                if (mInterruptedOpeningFromHome && mInterruptedOpeningWindowAlpha < 1f) {
+                    iconAlpha = Math.max(iconAlpha, 1f - mInterruptedOpeningWindowAlpha);
+                }
                 floatingIconView.update(iconAlpha, currentRect, progress, windowAlphaThreshold,
                         radius, false, overlayAlpha);
             }
@@ -407,7 +410,7 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
             if (mContainer != null) {
                 new ScalingWorkspaceRevealAnim(mContainer, mSiblingAnimation,
                         getWindowTargetRect(), true /* playAlphaReveal */,
-                        true /* playBlur */).start();
+                        true /* playBlur */, mInterruptedOpeningFromHome).start();
             }
         }
 
@@ -451,7 +454,8 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
             if (mContainer != null) {
                 new ScalingWorkspaceRevealAnim(
                         mContainer, null /* siblingAnimation */, null /* windowTargetRect */,
-                        true /* playAlphaReveal */, true /* playBlur */).start();
+                        true /* playAlphaReveal */, true /* playBlur */,
+                        mInterruptedOpeningFromHome).start();
             }
         }
     }

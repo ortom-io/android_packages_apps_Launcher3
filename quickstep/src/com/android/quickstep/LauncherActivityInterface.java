@@ -18,6 +18,12 @@ package com.android.quickstep;
 import static android.view.Display.DEFAULT_DISPLAY;
 
 import static com.android.app.animation.Interpolators.LINEAR;
+import static com.android.launcher3.LauncherAnimUtils.HOTSEAT_SCALE_PROPERTY_FACTORY;
+import static com.android.launcher3.LauncherAnimUtils.SCALE_INDEX_WORKSPACE_STATE;
+import static com.android.launcher3.LauncherAnimUtils.VIEW_ALPHA;
+import static com.android.launcher3.LauncherAnimUtils.VIEW_TRANSLATE_X;
+import static com.android.launcher3.LauncherAnimUtils.VIEW_TRANSLATE_Y;
+import static com.android.launcher3.LauncherAnimUtils.WORKSPACE_SCALE_PROPERTY_FACTORY;
 import static com.android.launcher3.LauncherState.ALL_APPS;
 import static com.android.launcher3.LauncherState.BACKGROUND_APP;
 import static com.android.launcher3.LauncherState.NORMAL;
@@ -26,8 +32,11 @@ import static com.android.launcher3.util.Executors.MAIN_EXECUTOR;
 import static com.android.launcher3.util.MultiPropertyFactory.MULTI_PROPERTY_VALUE;
 
 import android.animation.Animator;
+import android.animation.AnimatorSet;
+import android.app.ActivityTaskManager;
 import android.content.Context;
 import android.graphics.Rect;
+import android.util.FloatProperty;
 import android.view.MotionEvent;
 import android.view.RemoteAnimationTarget;
 
@@ -35,11 +44,16 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.UiThread;
 
+import com.android.app.animation.Interpolators;
 import com.android.app.displaylib.PerDisplayRepository;
+import com.android.launcher3.CellLayout;
 import com.android.launcher3.DeviceProfile;
+import com.android.launcher3.Hotseat;
 import com.android.launcher3.Launcher;
 import com.android.launcher3.LauncherAnimUtils;
 import com.android.launcher3.LauncherState;
+import com.android.launcher3.Workspace;
+import com.android.launcher3.anim.AlphaUpdateListener;
 import com.android.launcher3.anim.PendingAnimation;
 import com.android.launcher3.dagger.LauncherAppSingleton;
 import com.android.launcher3.display.DisplayController;
@@ -146,10 +160,17 @@ public final class LauncherActivityInterface extends
         launcher.onAssistantVisibilityChanged(visibility);
     }
 
+    private static final FloatProperty<Workspace<?>> WORKSPACE_SCALE_PROPERTY =
+            WORKSPACE_SCALE_PROPERTY_FACTORY.get(SCALE_INDEX_WORKSPACE_STATE);
+    private static final FloatProperty<Hotseat> HOTSEAT_SCALE_PROPERTY =
+            HOTSEAT_SCALE_PROPERTY_FACTORY.get(SCALE_INDEX_WORKSPACE_STATE);
+
     @Override
     public AnimationFactory prepareRecentsUI(
             boolean activityVisible, Consumer<AnimatorControllerWithResistance> callback) {
         notifyRecentsOfOrientation();
+        final PreservedWorkspaceState preserved = capturePreservedWorkspaceState();
+
         DefaultAnimationFactory factory = new DefaultAnimationFactory(callback) {
             @Override
             protected void createBackgroundToOverviewAnim(QuickstepLauncher activity,
@@ -157,20 +178,110 @@ public final class LauncherActivityInterface extends
                 super.createBackgroundToOverviewAnim(activity, pa);
 
                 // Animate the blur and wallpaper zoom
-                float fromDepthRatio = BACKGROUND_APP.getDepth(activity);
+                float fromDepthRatio = preserved != null
+                        ? preserved.depth : BACKGROUND_APP.getDepth(activity);
                 float toDepthRatio = OVERVIEW.getDepth(activity);
                 pa.addFloat(getDepthController().stateDepth,
                         new LauncherAnimUtils.ClampedProperty<>(
                                 MULTI_PROPERTY_VALUE, fromDepthRatio, toDepthRatio),
                         fromDepthRatio, toDepthRatio, LINEAR);
+
+                if (preserved != null) {
+                    preserved.buildOverviewAnim(activity, pa);
+                }
             }
         };
 
         QuickstepLauncher launcher = factory.initBackgroundStateUI();
+        if (preserved != null) {
+            preserved.restore(getDepthController());
+        }
         // Since all apps is not visible, we can safely reset the scroll position.
         // This ensures then the next swipe up to all-apps starts from scroll 0.
         launcher.getAppsView().reset(false /* animate */, true /* clearScrim */);
         return factory;
+    }
+
+    @Nullable
+    private PreservedWorkspaceState capturePreservedWorkspaceState() {
+        final QuickstepLauncher launcher = getCreatedContainer();
+        if (launcher == null || !launcher.getAppTransitionManager().shouldPreserveWorkspaceForTask(
+                ActivityTaskManager.INVALID_TASK_ID)) {
+            return null;
+        }
+        final Workspace<?> workspace = launcher.getWorkspace();
+        final Hotseat hotseat = launcher.getHotseat();
+        final DepthController depthController = getDepthController();
+        return new PreservedWorkspaceState(
+                workspace,
+                hotseat,
+                WORKSPACE_SCALE_PROPERTY.get(workspace),
+                HOTSEAT_SCALE_PROPERTY.get(hotseat),
+                depthController != null ? depthController.stateDepth.getValue() : 0f);
+    }
+
+    /** Captures and restores workspace/hotseat/depth state across an interrupted launch handoff. */
+    private static final class PreservedWorkspaceState {
+        final Workspace<?> workspace;
+        final Hotseat hotseat;
+        final float workspaceScale;
+        final float hotseatScale;
+        final float depth;
+
+        PreservedWorkspaceState(Workspace<?> workspace, Hotseat hotseat, float workspaceScale,
+                float hotseatScale, float depth) {
+            this.workspace = workspace;
+            this.hotseat = hotseat;
+            this.workspaceScale = workspaceScale;
+            this.hotseatScale = hotseatScale;
+            this.depth = depth;
+        }
+
+        void buildOverviewAnim(QuickstepLauncher activity, PendingAnimation pa) {
+            final Workspace<?> targetWorkspace = activity.getWorkspace();
+            final Hotseat targetHotseat = activity.getHotseat();
+            final LauncherState.ScaleAndTranslation overviewWorkspace =
+                    OVERVIEW.getWorkspaceScaleAndTranslation(activity);
+            final LauncherState.ScaleAndTranslation overviewHotseat =
+                    OVERVIEW.getHotseatScaleAndTranslation(activity);
+            final var fadeOut = Interpolators.clampToProgress(LINEAR, 0.05f, 0.45f);
+            targetWorkspace.setPivotToScaleWithSelf(targetHotseat);
+            pa.addFloat(targetWorkspace, WORKSPACE_SCALE_PROPERTY,
+                    workspaceScale, overviewWorkspace.scale, LINEAR);
+            pa.setFloat(targetWorkspace, VIEW_TRANSLATE_X, overviewWorkspace.translationX, LINEAR);
+            pa.setFloat(targetWorkspace, VIEW_TRANSLATE_Y, overviewWorkspace.translationY, LINEAR);
+            pa.addFloat(targetHotseat, HOTSEAT_SCALE_PROPERTY,
+                    hotseatScale, overviewHotseat.scale, LINEAR);
+            pa.setFloat(targetHotseat, VIEW_TRANSLATE_Y, overviewHotseat.translationY, LINEAR);
+            pa.setViewAlpha(targetHotseat, 0f, fadeOut);
+            pa.setViewAlpha(targetWorkspace.getPageIndicator(), 0f, fadeOut);
+            for (int i = 0; i < targetWorkspace.getChildCount(); i++) {
+                if (targetWorkspace.getChildAt(i) instanceof CellLayout cl) {
+                    pa.setFloat(cl.getShortcutsAndWidgets(), VIEW_ALPHA, 0f, fadeOut);
+                }
+            }
+        }
+
+        void restore(@Nullable DepthController depthController) {
+            workspace.setPivotToScaleWithSelf(hotseat);
+            WORKSPACE_SCALE_PROPERTY.set(workspace, workspaceScale);
+            workspace.setTranslationX(0f);
+            workspace.setTranslationY(0f);
+            HOTSEAT_SCALE_PROPERTY.set(hotseat, hotseatScale);
+            hotseat.setTranslationY(0f);
+            hotseat.setAlpha(1f);
+            AlphaUpdateListener.updateVisibility(hotseat);
+            workspace.getPageIndicator().setAlpha(1f);
+            AlphaUpdateListener.updateVisibility(workspace.getPageIndicator());
+            for (int i = 0; i < workspace.getChildCount(); i++) {
+                if (workspace.getChildAt(i) instanceof CellLayout cl) {
+                    cl.getShortcutsAndWidgets().setAlpha(1f);
+                }
+            }
+            if (depthController != null) {
+                depthController.stateDepth.setValue(depth);
+            }
+        }
     }
 
     @Override

@@ -421,7 +421,9 @@ public abstract class SwipeUpAnimationLogic implements
                 homeToWindowPositionMap,
                 transformParams,
                 taskViewSimulator,
-                invariantStartRect);
+                invariantStartRect,
+                taskViewSimulator.getOpeningHandoffAlpha(),
+                taskViewSimulator.getOpeningHandoffShadowRadius());
         if (trackAsPrimaryRunner) {
             mCurrentHomeSpringRunner = runner;
         }
@@ -456,6 +458,9 @@ public abstract class SwipeUpAnimationLogic implements
         final float mTaskViewWidth;
         final float mTaskViewHeight;
         final boolean mIsPortrait;
+        final float mStartWindowAlpha;
+        final float mStartShadowRadius;
+        float mCurrentShadowRadius;
         final Rect mThumbnailStartBounds = new Rect();
 
         float mTaskViewPivotFractionX;
@@ -468,7 +473,9 @@ public abstract class SwipeUpAnimationLogic implements
                 Matrix homeToWindowPositionMap,
                 TransformParams transformParams,
                 TaskViewSimulator taskViewSimulator,
-                RectF invariantStartRect) {
+                RectF invariantStartRect,
+                float startWindowAlpha,
+                float startShadowRadius) {
             mAnimationFactory = factory;
             mHomeAnim = factory.createActivityAnimationToHome();
             mCropRectF = cropRectF;
@@ -487,6 +494,8 @@ public abstract class SwipeUpAnimationLogic implements
             mTaskViewWidth = mTargetTaskView == null ? 0 : mTargetTaskView.getWidth();
             mTaskViewHeight = mTargetTaskView == null ? 0 : mTargetTaskView.getHeight();
             mIsPortrait = factory.isPortrait();
+            mStartWindowAlpha = startWindowAlpha;
+            mStartShadowRadius = startShadowRadius;
             // Use the running task's start position to determine how much it needs to be offset
             // to end up offscreen.
             mRunningTaskViewScrollOffset = factory.isRtl()
@@ -497,7 +506,8 @@ public abstract class SwipeUpAnimationLogic implements
         @Override
         public void onUpdate(RectF currentRect, float progress) {
             float cornerRadius = Utilities.mapRange(progress, mStartRadius, mEndRadius);
-            float alpha = mAnimationFactory.getWindowAlpha(progress);
+            float alpha = mAnimationFactory.getWindowAlpha(progress) * mStartWindowAlpha;
+            mCurrentShadowRadius = Utilities.mapRange(progress, mStartShadowRadius, 0f);
 
             mHomeAnim.setPlayFraction(progress);
             if (mTargetTaskView == null) {
@@ -633,6 +643,9 @@ public abstract class SwipeUpAnimationLogic implements
             builder.setMatrix(mMatrix)
                     .setWindowCrop(mCropRect)
                     .setCornerRadius(params.getCornerRadius());
+            if (mCurrentShadowRadius > 0f) {
+                builder.setShadowRadius(mCurrentShadowRadius);
+            }
         }
 
         public void rebindClosingTarget(RemoteAnimationTarget target,

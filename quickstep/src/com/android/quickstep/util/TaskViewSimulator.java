@@ -129,6 +129,20 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
     @Nullable
     private Matrix mTaskRectTransformInverse = null;
 
+    @Nullable
+    private Rect mOpeningHandoffCrop;
+    @Nullable
+    private RectF mOpeningHandoffScreenRect;
+    private float mOpeningHandoffScreenRadius;
+    private float mOpeningHandoffAlpha = 1f;
+    private float mOpeningHandoffShadowRadius;
+    private float mOpeningHandoffBlend;
+    private final RectF mBlendedCropRectF = new RectF();
+    private float mBlendedCornerRadius = -1f;
+    private float mBlendedAlpha = 1f;
+    private float mBlendedShadowRadius;
+    private boolean mWasOpeningHandoffActive;
+
     public TaskViewSimulator(Context context, BaseContainerInterface sizeStrategy,
             boolean isDesktop, int desktopTaskIndex) {
         mContext = context;
@@ -335,9 +349,45 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
     }
 
     /**
+     * Configures an interrupted app-launch surface snapshot to smoothly blend from during the start
+     * of a swipe-up gesture.
+     */
+    public void setOpeningHandoff(@NonNull Rect crop, @NonNull RectF screenRect,
+            float screenCornerRadius, float alpha, float shadowRadius) {
+        mOpeningHandoffCrop = new Rect(crop);
+        mOpeningHandoffScreenRect = new RectF(screenRect);
+        mOpeningHandoffScreenRadius = screenCornerRadius;
+        mOpeningHandoffAlpha = alpha;
+        mOpeningHandoffShadowRadius = shadowRadius;
+        mOpeningHandoffBlend = 1f;
+    }
+
+    /** Updates the blend weight in [0, 1] between normal recents transform (0) and handoff (1). */
+    public void setOpeningHandoffBlend(float blend) {
+        mOpeningHandoffBlend = Utilities.boundToRange(blend, 0f, 1f);
+    }
+
+    public boolean isOpeningHandoffActive() {
+        return mOpeningHandoffCrop != null && mOpeningHandoffScreenRect != null
+                && mOpeningHandoffBlend > 0f;
+    }
+
+    public float getOpeningHandoffAlpha() {
+        return isOpeningHandoffActive() ? mBlendedAlpha : 1f;
+    }
+
+    public float getOpeningHandoffShadowRadius() {
+        return isOpeningHandoffActive() ? mBlendedShadowRadius : 0f;
+    }
+
+    /**
      * Returns the current clipped/visible window bounds in the window coordinate space
      */
     public RectF getCurrentCropRect() {
+        if (isOpeningHandoffActive() && !mBlendedCropRectF.isEmpty()) {
+            mTempRectF.set(mBlendedCropRectF);
+            return mTempRectF;
+        }
         // Crop rect is the inverse of thumbnail matrix
         mTempRectF.set(0, 0, mTaskRect.width(), mTaskRect.height());
         mInversePositionMatrix.mapRect(mTempRectF);
@@ -512,6 +562,7 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
             mTempRectF.roundOut(mTmpCropRect);
         }
 
+        applyOpeningHandoffBlend(params);
         params.setProgress(1f - fullScreenProgress);
         params.applySurfaceParams(surfaceTransaction == null
                 ? params.createSurfaceParams(this) : surfaceTransaction);
@@ -537,12 +588,62 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
         );
     }
 
+    private void applyOpeningHandoffBlend(@NonNull TransformParams params) {
+        if (!isOpeningHandoffActive()) {
+            if (mWasOpeningHandoffActive) {
+                mWasOpeningHandoffActive = false;
+                params.setTargetAlpha(1f);
+            }
+            mBlendedCornerRadius = -1f;
+            mBlendedAlpha = 1f;
+            mBlendedShadowRadius = 0f;
+            return;
+        }
+        if (mTmpCropRect.isEmpty()) {
+            return;
+        }
+        mWasOpeningHandoffActive = true;
+        final float w = mOpeningHandoffBlend;
+        mTempRectF.set(mTmpCropRect);
+        mMatrix.mapRect(mTempRectF);
+        if (mTempRectF.isEmpty()) {
+            return;
+        }
+        final float normalScreenRadius = mMatrix.mapRadius(getBaseCornerRadius());
+
+        mBlendedCropRectF.set(
+                Utilities.mapRange(w, mTmpCropRect.left, mOpeningHandoffCrop.left),
+                Utilities.mapRange(w, mTmpCropRect.top, mOpeningHandoffCrop.top),
+                Utilities.mapRange(w, mTmpCropRect.right, mOpeningHandoffCrop.right),
+                Utilities.mapRange(w, mTmpCropRect.bottom, mOpeningHandoffCrop.bottom));
+        mBlendedCropRectF.roundOut(mTmpCropRect);
+        mBlendedCropRectF.set(mTmpCropRect);
+
+        mTempRectF.set(
+                Utilities.mapRange(w, mTempRectF.left, mOpeningHandoffScreenRect.left),
+                Utilities.mapRange(w, mTempRectF.top, mOpeningHandoffScreenRect.top),
+                Utilities.mapRange(w, mTempRectF.right, mOpeningHandoffScreenRect.right),
+                Utilities.mapRange(w, mTempRectF.bottom, mOpeningHandoffScreenRect.bottom));
+        mMatrix.setRectToRect(mBlendedCropRectF, mTempRectF, Matrix.ScaleToFit.FILL);
+
+        final float blendedScreenRadius =
+                Utilities.mapRange(w, normalScreenRadius, mOpeningHandoffScreenRadius);
+        final float scale = Math.max(0.01f, mMatrix.mapRadius(1f));
+        mBlendedCornerRadius = blendedScreenRadius / scale;
+        mBlendedAlpha = Utilities.mapRange(w, 1f, mOpeningHandoffAlpha);
+        mBlendedShadowRadius = Utilities.mapRange(w, 0f, mOpeningHandoffShadowRadius);
+        params.setTargetAlpha(mBlendedAlpha);
+    }
+
     @Override
     public void onBuildTargetParams(
             SurfaceProperties builder, RemoteAnimationTarget app, TransformParams params) {
         builder.setMatrix(mMatrix)
                 .setWindowCrop(mTmpCropRect)
                 .setCornerRadius(getCurrentCornerRadius());
+        if (isOpeningHandoffActive() && mBlendedShadowRadius > 0f) {
+            builder.setShadowRadius(mBlendedShadowRadius);
+        }
 
         if (mDrawsBelowRecents == null && mDrawAboveOtherApps == null) {
             // No reordering will be enforced.
@@ -576,6 +677,13 @@ public class TaskViewSimulator implements TransformParams.BuilderProxy {
      * TaskView
      */
     public float getCurrentCornerRadius() {
+        if (isOpeningHandoffActive() && mBlendedCornerRadius >= 0f) {
+            return mBlendedCornerRadius;
+        }
+        return getBaseCornerRadius();
+    }
+
+    private float getBaseCornerRadius() {
         float visibleRadius = mCurrentFullscreenParams.getCurrentCornerRadius();
         mTempPoint[0] = visibleRadius;
         mTempPoint[1] = 0;

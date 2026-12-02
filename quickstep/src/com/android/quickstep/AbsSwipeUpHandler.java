@@ -15,6 +15,7 @@
  */
 package com.android.quickstep;
 
+import static android.app.ActivityTaskManager.INVALID_TASK_ID;
 import static android.app.WindowConfiguration.ACTIVITY_TYPE_HOME;
 import static android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM;
 import static android.view.Surface.ROTATION_0;
@@ -110,6 +111,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 
+import com.android.app.animation.Interpolators;
 import com.android.internal.jank.Cuj;
 import com.android.launcher3.AbstractFloatingView;
 import com.android.launcher3.DeviceProfile;
@@ -118,6 +120,7 @@ import com.android.launcher3.LifecycleTracker;
 import com.android.launcher3.QuickstepTransitionManager;
 import com.android.launcher3.R;
 import com.android.launcher3.Utilities;
+import com.android.launcher3.anim.AnimatedFloat;
 import com.android.launcher3.anim.AnimationSuccessListener;
 import com.android.launcher3.anim.AnimatorPlaybackController;
 import com.android.launcher3.compat.AccessibilityManagerCompat;
@@ -358,6 +361,13 @@ public abstract class AbsSwipeUpHandler<
     private boolean mGestureStarted;
     private boolean mLogDirectionUpOrLeft = true;
     private boolean mIsLikelyToStartNewTask;
+    @Nullable
+    private QuickstepTransitionManager.InterruptedOpeningState mInterruptedOpeningState;
+    protected boolean mInterruptedOpeningFromHome;
+    protected float mInterruptedOpeningWindowAlpha = 1f;
+    private float mOpeningHandoffStartShift = -1f;
+    private final AnimatedFloat mOpeningHandoffBlend =
+            new AnimatedFloat(this::onCurrentShiftUpdated);
 
     private final int mSplashMainWindowShiftLength;
 
@@ -687,7 +697,22 @@ public abstract class AbsSwipeUpHandler<
                     mAnimationFactory.setEndTarget(mGestureState.getEndTarget());
                 }
             };
-            if (mWasLauncherAlreadyVisible) {
+            boolean deferForActiveOpening = !mContinuingLastGesture
+                    && mContainer instanceof QuickstepLauncher ql
+                    && ql.getAppTransitionManager().hasActiveOpeningTask();
+            if (deferForActiveOpening && !mStateCallback.hasStates(STATE_APP_CONTROLLER_RECEIVED)) {
+                // Avoid cancelling the live app-launch animation via StateManager.goToState before
+                // the incoming recents transition triggers the launch handoff.
+                mStateCallback.runOnceAtState(
+                        STATE_GESTURE_STARTED | STATE_APP_CONTROLLER_RECEIVED,
+                        () -> {
+                            initAnimFactory.run();
+                            if (mStateCallback.hasStates(STATE_LAUNCHER_DRAWN)) {
+                                buildAnimationController();
+                                applyScrollAndTransform();
+                            }
+                        });
+            } else if (mWasLauncherAlreadyVisible) {
                 // Launcher is visible, but might be about to stop. Thus, if we prepare recents
                 // now, it might get overridden by moveToRestState() in onStop(). To avoid this,
                 // wait until the next gesture (and possibly launcher) starts.
@@ -1124,6 +1149,8 @@ public abstract class AbsSwipeUpHandler<
             initTransitionEndpoints(dp);
         }
 
+        initInterruptedOpeningHandoff(targets, forDesktop);
+
         // Notify when the animation starts
         if (!mRecentsAnimationStartCallbacks.isEmpty()) {
             for (Runnable action : new ArrayList<>(mRecentsAnimationStartCallbacks)) {
@@ -1136,6 +1163,43 @@ public abstract class AbsSwipeUpHandler<
         mStateCallback.runOnceAtState(STATE_APP_CONTROLLER_RECEIVED | STATE_GESTURE_STARTED,
                 this::startInterceptingTouchesForGesture);
         mStateCallback.setStateOnUiThread(STATE_APP_CONTROLLER_RECEIVED);
+    }
+
+    private void initInterruptedOpeningHandoff(
+            @NonNull RecentsAnimationTargets targets, boolean forDesktop) {
+        if (forDesktop || mIsSwipeForSplit
+                || !(mContainer instanceof QuickstepLauncher quickstepLauncher)
+                || mRemoteTargetHandles.length == 0) {
+            return;
+        }
+        final QuickstepTransitionManager transitionManager =
+                quickstepLauncher.getAppTransitionManager();
+        QuickstepTransitionManager.InterruptedOpeningState state =
+                transitionManager.consumeInterruptedOpeningState(
+                        mGestureState.getTopRunningTaskId());
+        if (state == null && targets.apps != null) {
+            for (RemoteAnimationTarget target : targets.apps) {
+                if (target.mode == RemoteAnimationTarget.MODE_CLOSING) {
+                    state = transitionManager.consumeInterruptedOpeningState(target.taskId);
+                    if (state != null) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (state == null) {
+            return;
+        }
+        mInterruptedOpeningState = state;
+        mInterruptedOpeningFromHome = state.isFromHomeWorkspace;
+        mInterruptedOpeningWindowAlpha = state.windowAlpha;
+        final TaskViewSimulator simulator = mRemoteTargetHandles[0].getTaskViewSimulator();
+        simulator.setOpeningHandoff(
+                state.crop, state.screenRect, state.screenCornerRadius, state.windowAlpha,
+                state.shadowRadius);
+        simulator.setOpeningHandoffBlend(1f);
+        mOpeningHandoffStartShift = Math.max(mCurrentShift.value, getScaleProgressDueToScroll());
+        mOpeningHandoffBlend.updateValue(1f);
     }
 
     @Override
@@ -2056,6 +2120,12 @@ public abstract class AbsSwipeUpHandler<
                 animatorSet.play(goingUpAnim);
                 animatorSet.play(goingDownAnim).after(goingUpAnim);
             }
+            if (mInterruptedOpeningState != null && mOpeningHandoffBlend.value > 0f) {
+                ValueAnimator blendAnim =
+                        mOpeningHandoffBlend.animateToValue(mOpeningHandoffBlend.value, 0f);
+                blendAnim.setDuration(duration);
+                animatorSet.play(blendAnim);
+            }
             animatorSet.setInterpolator(interpolator);
             animatorSet.start();
             mRunningWindowAnim = new RunningWindowAnim[]{RunningWindowAnim.wrap(animatorSet)};
@@ -2097,6 +2167,15 @@ public abstract class AbsSwipeUpHandler<
                 }
             });
             animatorSet.play(windowAnim);
+            if (mInterruptedOpeningState != null && mOpeningHandoffBlend.value > 0f) {
+                animatorSet.play(
+                        mOpeningHandoffBlend.animateToValue(mOpeningHandoffBlend.value, 0f));
+                if (target == LAST_TASK) {
+                    // Complete an interrupted app-opening transition smoothly back to fullscreen
+                    // even when touch release happens near zero shift.
+                    duration = Math.max(duration, Math.round(mOpeningHandoffBlend.value * 250L));
+                }
+            }
             if (mRecentsView != null) {
                 mRecentsView.onPrepareGestureEndAnimation(
                         animatorSet,
@@ -3180,6 +3259,7 @@ public abstract class AbsSwipeUpHandler<
             mStartMovingTasks = true;
             startInterceptingTouchesForGesture();
         }
+        updateOpeningHandoffBlend(progress);
         for (RemoteTargetHandle remoteHandle : mRemoteTargetHandles) {
             AnimatorControllerWithResistance playbackController =
                     remoteHandle.getPlaybackController();
@@ -3200,6 +3280,25 @@ public abstract class AbsSwipeUpHandler<
                 taskViewSimulator.apply(transformParams);
             }
         }
+    }
+
+    private void updateOpeningHandoffBlend(float progress) {
+        if (mInterruptedOpeningState == null || mIsSwipeForSplit
+                || mRemoteTargetHandles.length == 0) {
+            return;
+        }
+        if (mGestureState.getEndTarget() == null) {
+            final float startShift = Math.max(0f, mOpeningHandoffStartShift);
+            final float blendEnd = Math.max(startShift + 0.35f, 0.55f);
+            final float t = Utilities.boundToRange(
+                    (progress - startShift) / Math.max(0.15f, blendEnd - startShift),
+                    0f, 1f);
+            mOpeningHandoffBlend.cancelAnimation();
+            mOpeningHandoffBlend.value =
+                    1f - Interpolators.DECELERATE.getInterpolation(t);
+        }
+        mRemoteTargetHandles[0].getTaskViewSimulator()
+                .setOpeningHandoffBlend(mOpeningHandoffBlend.value);
     }
 
     // Scaling of RecentsView during quick switch based on amount of recents scroll
