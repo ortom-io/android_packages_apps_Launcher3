@@ -710,19 +710,29 @@ constructor(
 
     fun taskMenuIsOpen() = getTaskMenu()?.isOpen == true
 
+    fun onStubTaskViewAdded(stubView: TaskView) {
+        with(recentsView) {
+            stubView.layoutDirection = if (isRtl) LAYOUT_DIRECTION_LTR else LAYOUT_DIRECTION_RTL
+            notifyTaskMenuRotationChanged()
+        }
+    }
+
     fun updateChildTaskOrientations() {
         with(recentsView) {
             taskViews.forEach { it.setOrientationState(mOrientationState) }
             children.forEach {
                 it.layoutDirection = if (isRtl) LAYOUT_DIRECTION_LTR else LAYOUT_DIRECTION_RTL
             }
-
-            // Return when it's not fake landscape
-            if (mOrientationState.isRecentsActivityRotationAllowed) return@with
-
-            // Rotation is supported on phone (details at b/254198019#comment4)
-            getTaskMenu()?.onRotationChanged()
+            notifyTaskMenuRotationChanged()
         }
+    }
+
+    private fun notifyTaskMenuRotationChanged() {
+        // Return when it's not fake landscape
+        if (recentsView.mOrientationState.isRecentsActivityRotationAllowed) return
+
+        // Rotation is supported on phone (details at b/254198019#comment4)
+        getTaskMenu()?.onRotationChanged()
     }
 
     fun updateCentralTask() {

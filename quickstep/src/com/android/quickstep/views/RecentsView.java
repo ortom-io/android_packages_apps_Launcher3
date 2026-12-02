@@ -106,6 +106,7 @@ import android.util.AttributeSet;
 import android.util.FloatProperty;
 import android.util.Log;
 import android.util.Pair;
+import android.util.SparseIntArray;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -245,6 +246,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -547,6 +549,15 @@ public abstract class RecentsView<
      * [GroupedTaskInfo] is running. If a gesture is not in progress, this will be null.
      */
     private @Nullable GroupedTaskInfo mActiveGestureGroupedTaskInfo;
+    private int mStubRunningTaskViewId = INVALID_TASK_ID;
+
+    private boolean mHasAppliedVisualOrientation;
+    private RecentsPagedOrientationHandler mAppliedOrientationHandler;
+    private boolean mAppliedIsRtl;
+    private int mAppliedDisplayRotation = -1;
+    private int mAppliedTouchRotation = -1;
+    private int mAppliedRecentsActivityRotation = -1;
+    private boolean mAppliedFixedLandscape;
 
     /**
      * Getting views should be done via {@link #getTaskViewFromPool(TaskViewType)}
@@ -910,7 +921,7 @@ public abstract class RecentsView<
                             }));
         }
 
-        mTaskViewPool = new ViewPool<>(context, this, R.layout.task, 20 /* max size */,
+        mTaskViewPool = new ViewPool<>(context, this, R.layout.task, 40 /* max size */,
                 10 /* initial size */);
         int groupedViewPoolInitialSize = 2;
         mGroupedTaskViewPool = new ViewPool<>(context, this,
@@ -1821,6 +1832,8 @@ public abstract class RecentsView<
             mLoadPlanEverApplied = true;
             mPageScrolls = null;
         }
+        final int stubRunningTaskViewId = mStubRunningTaskViewId;
+        mStubRunningTaskViewId = INVALID_TASK_ID;
         if (taskGroups == null || taskGroups.isEmpty()) {
             removeAllTaskViews();
             onTaskStackUpdated();
@@ -1871,9 +1884,6 @@ public abstract class RecentsView<
         // TaskIds will no longer be valid after remove and re-add, clearing mTopRowIdSet.
         mAnyTaskHasBeenDismissed = false;
         mTopRowIdSet.clear();
-        traceBegin(Trace.TRACE_TAG_APP, "RecentsView.applyLoadPlan.removeAllViews");
-        removeAllViews();
-        traceEnd(Trace.TRACE_TAG_APP);
         // If we are entering Overview as a result of initiating a split from somewhere else
         // (e.g. split from Home), we need to make sure the staged app is not drawn as a thumbnail.
         int stagedTaskIdToBeRemoved;
@@ -1889,16 +1899,109 @@ public abstract class RecentsView<
         // Move Desktop Tasks to the end of the list
         taskGroups = mUtils.sortDesktopTasksToFront(taskGroups);
 
-        if (mAddDesktopButton != null) {
-            // Add `mAddDesktopButton` as the first child.
-            addView(mAddDesktopButton);
+        final int taskStartChildIndex = mAddDesktopButton != null ? 1 : 0;
+        final int groupCount = taskGroups.size();
+        final boolean canReuseExisting = stagedTaskIdToBeRemoved == INVALID_TASK_ID
+                && !isSplitSelectionActive()
+                && mSplitHiddenTaskView == null
+                && mMovingTaskView == null
+                && !taskGroups.isEmpty()
+                && (mAddDesktopButton == null
+                        || (getChildCount() > 0 && getChildAt(0) == mAddDesktopButton));
+
+        TaskView[] matchedViews = null;
+        View keptClearAll = null;
+        List<View> unmatchedToRemove = null;
+        int reusedCount = 0;
+        if (canReuseExisting) {
+            matchedViews = new TaskView[groupCount];
+            SparseIntArray orderByPrimaryTaskId = new SparseIntArray(groupCount);
+            for (int k = 0; k < groupCount; k++) {
+                GroupTask target = taskGroups.get(groupCount - 1 - k);
+                if (target.taskViewType != TaskViewType.DESKTOP && !target.getTasks().isEmpty()) {
+                    int primaryId = target.getTasks().get(0).key.id;
+                    if (orderByPrimaryTaskId.indexOfKey(primaryId) < 0) {
+                        orderByPrimaryTaskId.put(primaryId, k);
+                    }
+                }
+            }
+            final int oldChildCount = getChildCount();
+            for (int c = taskStartChildIndex; c < oldChildCount; c++) {
+                View child = getChildAt(c);
+                if (child == mClearAllButton && keptClearAll == null) {
+                    keptClearAll = child;
+                    continue;
+                } else if (child instanceof TaskView tv
+                        && tv.getTaskViewId() != stubRunningTaskViewId) {
+                    GroupTask existing = tv.getGroupTask();
+                    int k = existing != null && !existing.getTasks().isEmpty()
+                            ? orderByPrimaryTaskId.get(existing.getTasks().get(0).key.id, -1)
+                            : -1;
+                    if (k >= 0
+                            && matchedViews[k] == null
+                            && isReusableTaskViewMatch(tv, taskGroups.get(groupCount - 1 - k))) {
+                        matchedViews[k] = tv;
+                        reusedCount++;
+                        continue;
+                    }
+                }
+                if (unmatchedToRemove == null) {
+                    unmatchedToRemove = new ArrayList<>();
+                }
+                unmatchedToRemove.add(child);
+            }
         }
+
+        final boolean sameTaskViewSet = reusedCount == groupCount
+                && unmatchedToRemove == null
+                && keptClearAll == mClearAllButton;
+        final boolean alreadyExactOrder = sameTaskViewSet
+                && isExistingTaskOrderMatching(taskStartChildIndex, matchedViews);
+
+        traceBegin(Trace.TRACE_TAG_APP, "RecentsView.applyLoadPlan.removeAllViews");
+        if (reusedCount == 0) {
+            keptClearAll = null;
+            removeAllViews();
+            if (mAddDesktopButton != null) {
+                // Add `mAddDesktopButton` as the first child.
+                addView(mAddDesktopButton);
+            }
+        } else if (!alreadyExactOrder) {
+            if (unmatchedToRemove != null) {
+                for (int r = 0, removeCount = unmatchedToRemove.size(); r < removeCount; r++) {
+                    removeView(unmatchedToRemove.get(r));
+                }
+            }
+            int remainingCount = getChildCount() - taskStartChildIndex;
+            if (remainingCount > 0) {
+                detachViewsFromParent(taskStartChildIndex, remainingCount);
+            }
+        }
+        traceEnd(Trace.TRACE_TAG_APP);
+
+        final int expectedChildLayoutDir =
+                mIsRtl ? View.LAYOUT_DIRECTION_LTR : View.LAYOUT_DIRECTION_RTL;
+        boolean childLayoutDirChanged = false;
         traceBegin(Trace.TRACE_TAG_APP, "RecentsView.applyLoadPlan.forLoop");
 
-        // Add views as children based on whether it's grouped or single task. Looping through
-        // taskGroups backwards populates the thumbnail grid from least recent to most recent.
-        for (int i = taskGroups.size() - 1; i >= 0; i--) {
-            GroupTask groupTask = taskGroups.get(i);
+        // Add or reattach views from most recent to least recent (child index 0..N-1).
+        for (int k = 0; k < groupCount; k++) {
+            TaskView reusedTaskView = matchedViews != null ? matchedViews[k] : null;
+            if (reusedTaskView != null) {
+                if (!alreadyExactOrder) {
+                    attachViewToParent(reusedTaskView, getChildCount(),
+                            reusedTaskView.getLayoutParams());
+                }
+                if (reusedTaskView.getLayoutDirection() != expectedChildLayoutDir) {
+                    reusedTaskView.setLayoutDirection(expectedChildLayoutDir);
+                    childLayoutDirChanged = true;
+                }
+                // RecentsView.reset() cancels TaskView jobs while kept views stay attached.
+                reusedTaskView.ensureStateCollectionStarted();
+                continue;
+            }
+
+            GroupTask groupTask = taskGroups.get(groupCount - 1 - k);
             boolean containsStagedTask = stagedTaskIdToBeRemoved != INVALID_TASK_ID
                     && groupTask.containsTask(stagedTaskIdToBeRemoved);
             boolean shouldSkipGroupTask = containsStagedTask && groupTask instanceof SingleTask;
@@ -1939,12 +2042,31 @@ public abstract class RecentsView<
         // For loop end trace
         traceEnd(Trace.TRACE_TAG_APP);
 
-        addView(mClearAllButton);
+        if (keptClearAll != null) {
+            if (!alreadyExactOrder) {
+                attachViewToParent(keptClearAll, getChildCount(), keptClearAll.getLayoutParams());
+                mClearAllButton.setContentAlpha(mContentAlpha);
+            }
+        } else {
+            addView(mClearAllButton);
+        }
+        if (reusedCount > 0 && !alreadyExactOrder) {
+            mPageScrolls = null;
+            invalidate();
+            requestLayout();
+        }
 
-        traceBegin(Trace.TRACE_TAG_APP, "RecentsView.applyLoadPlan.layouts");
-        updateTaskSize();
-        mUtils.updateChildTaskOrientations();
-        traceEnd(Trace.TRACE_TAG_APP);
+        if (!sameTaskViewSet
+                || mContainer.getDeviceProfile().getDeviceProperties().isLargeScreen()
+                || childLayoutDirChanged
+                || hasVisualOrientationChanged()
+                || showAsGrid()) {
+            traceBegin(Trace.TRACE_TAG_APP, "RecentsView.applyLoadPlan.layouts");
+            updateTaskSize();
+            mUtils.updateChildTaskOrientations();
+            recordAppliedVisualOrientation();
+            traceEnd(Trace.TRACE_TAG_APP);
+        }
 
         TaskView newRunningTaskView = mUtils.getDesktopTaskViewForDeskId(runningTaskViewDeskId);
         if (newRunningTaskView == null) {
@@ -1983,7 +2105,8 @@ public abstract class RecentsView<
         } else {
             targetPage = indexOfChild(mUtils.getExpectedCurrentTask(newRunningTaskView));
         }
-        if (targetPage != -1 && mCurrentPage != targetPage) {
+        if (targetPage != -1 && (mCurrentPage != targetPage
+                || (reusedCount > 0 && !alreadyExactOrder && mNextPage == INVALID_PAGE))) {
             int finalTargetPage = targetPage;
             runOnPageScrollsInitialized(() -> setCurrentPage(finalTargetPage));
         }
@@ -2014,6 +2137,61 @@ public abstract class RecentsView<
 
         // applyLoadPlan end trace
         traceEnd(Trace.TRACE_TAG_APP);
+    }
+
+    private boolean isExistingTaskOrderMatching(
+            int taskStartChildIndex, @Nullable TaskView[] matchedViews) {
+        if (matchedViews == null
+                || getChildCount() != taskStartChildIndex + matchedViews.length + 1
+                || getChildAt(getChildCount() - 1) != mClearAllButton) {
+            return false;
+        }
+        for (int k = 0; k < matchedViews.length; k++) {
+            if (matchedViews[k] == null || getChildAt(taskStartChildIndex + k) != matchedViews[k]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isReusableTaskViewMatch(TaskView taskView, GroupTask target) {
+        if (taskView instanceof DesktopTaskView
+                || taskView.getType() != target.taskViewType
+                || target.taskViewType == TaskViewType.DESKTOP) {
+            return false;
+        }
+        GroupTask existing = taskView.getGroupTask();
+        if (existing == null || existing.taskViewType != target.taskViewType) {
+            return false;
+        }
+        if (existing instanceof SplitTask existingSplit && target instanceof SplitTask targetSplit) {
+            if (!Objects.equals(existingSplit.getSplitBounds(), targetSplit.getSplitBounds())) {
+                return false;
+            }
+        }
+        List<Task> existingTasks = existing.getTasks();
+        List<Task> targetTasks = target.getTasks();
+        if (existingTasks.size() != targetTasks.size()) {
+            return false;
+        }
+        for (int i = 0; i < existingTasks.size(); i++) {
+            if (!doTasksMatchForReuse(existingTasks.get(i), targetTasks.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean doTasksMatchForReuse(Task a, Task b) {
+        return a.key.id == b.key.id
+                && a.key.windowingMode == b.key.windowingMode
+                && a.key.userId == b.key.userId
+                && a.key.displayId == b.key.displayId
+                && Objects.equals(
+                        a.key.baseIntent != null ? a.key.baseIntent.getComponent() : null,
+                        b.key.baseIntent != null ? b.key.baseIntent.getComponent() : null)
+                && a.isLocked == b.isLocked
+                && a.colorBackground == b.colorBackground;
     }
 
     private boolean isModal() {
@@ -2164,12 +2342,38 @@ public abstract class RecentsView<
         updateOrientationHandler(true);
     }
 
+    private boolean hasVisualOrientationChanged() {
+        return !mHasAppliedVisualOrientation
+                || !getPagedOrientationHandler().equals(mAppliedOrientationHandler)
+                || mAppliedIsRtl != mIsRtl
+                || mAppliedDisplayRotation != mOrientationState.getDisplayRotation()
+                || mAppliedTouchRotation != mOrientationState.getTouchRotation()
+                || mAppliedRecentsActivityRotation != mOrientationState.getRecentsActivityRotation()
+                || mAppliedFixedLandscape != mOrientationState.isLauncherFixedLandscape();
+    }
+
+    private void recordAppliedVisualOrientation() {
+        mHasAppliedVisualOrientation = true;
+        mAppliedOrientationHandler = getPagedOrientationHandler();
+        mAppliedIsRtl = mIsRtl;
+        mAppliedDisplayRotation = mOrientationState.getDisplayRotation();
+        mAppliedTouchRotation = mOrientationState.getTouchRotation();
+        mAppliedRecentsActivityRotation = mOrientationState.getRecentsActivityRotation();
+        mAppliedFixedLandscape = mOrientationState.isLauncherFixedLandscape();
+    }
+
     private void updateOrientationHandler(boolean forceRecreateDragLayerControllers) {
         // Handle orientation changes.
         RecentsPagedOrientationHandler oldOrientationHandler = getPagedOrientationHandler();
         setOrientationHandler(mOrientationState.getOrientationHandler());
 
         mIsRtl = getPagedOrientationHandler().getRecentsRtlSetting(getResources());
+        boolean isOrientationHandlerChanged =
+                !getPagedOrientationHandler().equals(oldOrientationHandler);
+        if (!forceRecreateDragLayerControllers && !hasVisualOrientationChanged()) {
+            return;
+        }
+        recordAppliedVisualOrientation();
         setLayoutDirection(mIsRtl
                 ? View.LAYOUT_DIRECTION_RTL
                 : View.LAYOUT_DIRECTION_LTR);
@@ -2178,8 +2382,6 @@ public abstract class RecentsView<
                 : View.LAYOUT_DIRECTION_RTL);
         mClearAllButton.setRotation(getPagedOrientationHandler().getDegreesRotated());
 
-        boolean isOrientationHandlerChanged =
-                !getPagedOrientationHandler().equals(oldOrientationHandler);
         if (forceRecreateDragLayerControllers || isOrientationHandlerChanged) {
             // Changed orientations, update controllers so they intercept accordingly.
             mContainer.getDragLayer().recreateControllers();
@@ -2218,6 +2420,10 @@ public abstract class RecentsView<
 
     // Update task size and padding that are dependent on DeviceProfile and insets.
     private void updateSizeAndPadding() {
+        updateSizeAndPadding(/* applyTaskSize= */ true);
+    }
+
+    private void updateSizeAndPadding(boolean applyTaskSize) {
         DeviceProfile dp = mContainer.getDeviceProfile();
         getTaskSize(mLastComputedTaskSize);
         mTaskWidth = mLastComputedTaskSize.width();
@@ -2235,8 +2441,10 @@ public abstract class RecentsView<
         mTopBottomRowHeightDiff = mLastComputedGridTaskSize.height()
                 + dp.getOverviewProfile().getRowSpacing();
 
-        // Force TaskView to update size from thumbnail
-        updateTaskSize();
+        if (applyTaskSize) {
+            // Force TaskView to update size from thumbnail
+            updateTaskSize();
+        }
         updatePivots();
     }
 
@@ -2509,6 +2717,7 @@ public abstract class RecentsView<
         mAnyTaskHasBeenDismissed = false;
         setTaskIconVisible(true);
         setActiveGestureGroupedTaskInfo(null);
+        mStubRunningTaskViewId = INVALID_TASK_ID;
         if (mAddDesktopButton != null) {
             mAddDesktopButton.setGestureAlpha(1f);
         }
@@ -2666,11 +2875,15 @@ public abstract class RecentsView<
         if (mOrientationState.setGestureActive(true)) {
             reapplyActiveRotation();
             // Force update to ensure the initial task size is computed even if the orientation has
-            // not changed.
-            updateSizeAndPadding();
+            // not changed, leaving per-child updateTaskSize() to showCurrentTask() below.
+            updateSizeAndPadding(/* applyTaskSize= */ false);
         }
 
         showCurrentTask(groupedTaskInfo, "onGestureAnimationStart");
+        if (hasVisualOrientationChanged()) {
+            mUtils.updateChildTaskOrientations();
+            recordAppliedVisualOrientation();
+        }
         // Ensure mPageScrolls and current page/scroll are valid before clamping free scroll.
         syncLayoutIfNeeded();
         setEnableFreeScroll(false);
@@ -2817,10 +3030,13 @@ public abstract class RecentsView<
         }
 
         final int runningTaskViewId;
+        boolean addedStubTaskView = false;
         TaskView runningTaskView = mUtils.getRunningTaskViewFromGroupTaskInfo(groupedTaskInfo);
         if (runningTaskView != null) {
             runningTaskViewId = runningTaskView.getTaskViewId();
+            mStubRunningTaskViewId = INVALID_TASK_ID;
         } else if (!shouldAvoidAddingStubTaskView(groupedTaskInfo)) {
+            addedStubTaskView = true;
             boolean wasEmpty = getChildCount() == 0;
             // Add an empty view for now until the task plan is loaded and applied
             final TaskView taskView;
@@ -2845,6 +3061,7 @@ public abstract class RecentsView<
             }
             addView(taskView, mUtils.getRunningTaskExpectedIndex(taskView));
             runningTaskViewId = taskView.getTaskViewId();
+            mStubRunningTaskViewId = runningTaskViewId;
             if (wasEmpty) {
                 addView(mClearAllButton);
             }
@@ -2856,6 +3073,7 @@ public abstract class RecentsView<
             layout(getLeft(), getTop(), getRight(), getBottom());
         } else {
             runningTaskViewId = -1;
+            mStubRunningTaskViewId = INVALID_TASK_ID;
         }
 
         boolean runningTaskTileHidden = mRunningTaskTileHidden;
@@ -2866,7 +3084,12 @@ public abstract class RecentsView<
         setRunningTaskHidden(runningTaskTileHidden);
         // Update task size after setting current task.
         updateTaskSize();
-        mUtils.updateChildTaskOrientations();
+        if (addedStubTaskView) {
+            TaskView stubView = getRunningTaskView();
+            if (stubView != null) {
+                mUtils.onStubTaskViewAdded(stubView);
+            }
+        }
     }
 
     /**

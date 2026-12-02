@@ -875,11 +875,18 @@ constructor(
             // TaskView binds the ViewModel during onBind, and unbinds it in onRecycle. So it
             // should start listening here.
             // TV Lifecycle: onBind -> onAttachedToWindow -> onDetachFromWindow -> onRecycle
+            ensureStateCollectionStarted()
+        }
+
+    /** Restarts [viewModel] state collection when attached if jobs were cancelled on reset. */
+    open fun ensureStateCollectionStarted() {
+        if (isAttachedToWindow && coroutineJobs.isEmpty()) {
             coroutineJobs +=
                 coroutineScope.launch(mainDispatcher) {
                     viewModel.state.collectLatest(::updateTaskViewState)
                 }
         }
+    }
 
     private fun updateTaskViewState(state: TaskTileUiState) =
         traceSection("TaskView.updateTaskViewState") {
