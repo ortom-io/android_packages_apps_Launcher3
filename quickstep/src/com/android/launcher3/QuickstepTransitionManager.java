@@ -155,6 +155,7 @@ import com.android.quickstep.HomeVisibilityState;
 import com.android.quickstep.LauncherBackAnimationController;
 import com.android.quickstep.SplitRecentsAnimUtils;
 import com.android.quickstep.SystemUiProxy;
+import com.android.quickstep.TaskAnimationManager;
 import com.android.quickstep.TaskViewUtils;
 import com.android.quickstep.util.AlreadyStartedBackAnimState;
 import com.android.quickstep.util.AnimatorBackState;
@@ -1876,6 +1877,32 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
         return false;
     }
 
+    public static boolean launcherIsATargetWithMode(
+            Launcher launcher, RemoteAnimationTarget[] targets, int mode) {
+        for (RemoteAnimationTarget target : targets) {
+            if (target.mode == mode && target.taskInfo != null
+                    // Compare component name instead of task-id because transitions will promote
+                    // the target up to the root task while getTaskId returns the leaf.
+                    && target.taskInfo.topActivity != null
+                    && target.taskInfo.topActivity.equals(launcher.getComponentName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Clears any stale prior recents animation controller before a non-Recents app launch begins
+     * so rapid follow-up swipes cannot re-attach to the finished transition.
+     */
+    public static void cleanUpStaleRecentsAnimation(Launcher launcher) {
+        TaskAnimationManager manager =
+                TaskAnimationManager.REPOSITORY_INSTANCE.get(launcher).get(launcher.getDisplayId());
+        if (manager != null) {
+            manager.cleanUpStaleRecentsAnimation();
+        }
+    }
+
     private boolean shouldPlayFallbackClosingAnimation(RemoteAnimationTarget[] targets) {
         int numTargets = 0;
         for (RemoteAnimationTarget target : targets) {
@@ -2533,6 +2560,9 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
                     launcherIsASurfaceWithMode(appSurfaces, AnimatedSurface.Mode.CLOSING);
             final boolean launchingFromWidget = mV instanceof LauncherAppWidgetHostView;
             final boolean launchingFromRecents = isLaunchingFromRecents(mV, appSurfaces);
+            if (!launchingFromRecents && launcherClosing) {
+                cleanUpStaleRecentsAnimation(mLauncher);
+            }
             final boolean skipFirstFrame;
             if (launchingFromWidget) {
                 composeWidgetLaunchAnimator(anim, (LauncherAppWidgetHostView) mV, appTargets,

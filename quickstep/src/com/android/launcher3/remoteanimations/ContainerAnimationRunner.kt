@@ -27,6 +27,7 @@ import androidx.core.graphics.ColorUtils
 import com.android.launcher3.Launcher
 import com.android.launcher3.LauncherAnimationRunner.AnimationResult
 import com.android.launcher3.LauncherAnimationRunner.RemoteAnimationFactory
+import com.android.launcher3.QuickstepTransitionManager
 import com.android.launcher3.util.Executors
 import com.android.launcher3.util.RunnableList
 import com.android.launcher3.util.ViewEx.findInParentTree
@@ -42,7 +43,9 @@ import com.android.systemui.animation.RemoteAnimationDelegate
 
 /** Remote animation runner to launch an app using System UI's animation library. */
 class ContainerAnimationRunner(
-    private val delegate: RemoteAnimationDelegate<IRemoteAnimationFinishedCallback>
+    private val delegate: RemoteAnimationDelegate<IRemoteAnimationFinishedCallback>,
+    private val launcher: Launcher,
+    private val forLaunch: Boolean,
 ) : RemoteAnimationFactory {
 
     override fun onAnimationStart(
@@ -62,6 +65,17 @@ class ContainerAnimationRunner(
         nonApps: Array<out RemoteAnimationTarget>?,
         result: IRemoteAnimationFinishedCallback?,
     ) {
+        if (
+            forLaunch &&
+                apps != null &&
+                QuickstepTransitionManager.launcherIsATargetWithMode(
+                    launcher,
+                    apps,
+                    RemoteAnimationTarget.MODE_CLOSING,
+                )
+        ) {
+            QuickstepTransitionManager.cleanUpStaleRecentsAnimation(launcher)
+        }
         delegate.onAnimationStart(transit, apps, wallpapers, nonApps, result)
     }
 
@@ -105,7 +119,9 @@ class ContainerAnimationRunner(
                                 onEndCallback.executeAllAndDestroy()
                             }
                         },
-                )
+                ),
+                launcher,
+                forLaunch,
             )
         }
 

@@ -408,6 +408,9 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
      * @return The closest page to the provided page that is within mMinScrollX and mMaxScrollX.
      */
     private int ensureWithinScrollBounds(int page) {
+        if (!isPageScrollsInitialized()) {
+            return page;
+        }
         int dir = !mIsRtl ? 1 : - 1;
         int currScroll = getScrollForPage(page);
         int prevScroll;

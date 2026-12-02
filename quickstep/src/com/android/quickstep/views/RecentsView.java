@@ -1988,6 +1988,9 @@ public abstract class RecentsView<
             runOnPageScrollsInitialized(() -> setCurrentPage(finalTargetPage));
         }
 
+        final boolean ranSyncLayout = (mOverviewStateEnabled || isGestureActive())
+                && syncLayoutIfNeeded();
+
         traceBegin(Trace.TRACE_TAG_APP, "RecentsView.applyLoadPlan.cleanupStates");
         if (mIgnoreResetTaskId != INVALID_TASK_ID &&
                 getTaskViewByTaskId(mIgnoreResetTaskId) != ignoreResetTaskView) {
@@ -1999,6 +2002,9 @@ public abstract class RecentsView<
 
         mAppliedTaskListChangeId = taskListChangeId;
         resetTaskVisuals();
+        if (ranSyncLayout) {
+            updatePageOffsets();
+        }
         onTaskStackUpdated();
         updateEnabledOverlays();
         if (isPageScrollsInitialized()) {
@@ -2665,6 +2671,8 @@ public abstract class RecentsView<
         }
 
         showCurrentTask(groupedTaskInfo, "onGestureAnimationStart");
+        // Ensure mPageScrolls and current page/scroll are valid before clamping free scroll.
+        syncLayoutIfNeeded();
         setEnableFreeScroll(false);
         setEnableDrawingLiveTile(false);
         setRunningTaskHidden(true);
@@ -2682,7 +2690,7 @@ public abstract class RecentsView<
     }
 
     /**
-     * Returns if a gesture is currently active.
+     * Returns whether a swipe-up gesture is currently active on RecentsView.
      */
     public boolean isGestureActive() {
         return mActiveGestureGroupedTaskInfo != null;
@@ -3837,11 +3845,27 @@ public abstract class RecentsView<
         mEmptyRecentsMessageView.setLayoutParams(layoutParams);
     }
 
+    /**
+     * Synchronously measures and lays out RecentsView when already laid out on screen so
+     * {@code mPageScrolls} and scroll positions are valid before the next frame's traversal.
+     */
+    private boolean syncLayoutIfNeeded() {
+        if (isPageScrollsInitialized() || !isLaidOut()
+                || getMeasuredWidth() <= 0 || getMeasuredHeight() <= 0) {
+            return false;
+        }
+        measure(makeMeasureSpec(getMeasuredWidth(), EXACTLY),
+                makeMeasureSpec(getMeasuredHeight(), EXACTLY));
+        layout(getLeft(), getTop(), getRight(), getBottom());
+        return true;
+    }
+
     @Override
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         // If we're going to a state without overview panel, avoid unnecessary onLayout that
-        // cause TaskViews to re-arrange during animation to that state.
-        if (!mOverviewStateEnabled && !mFirstLayout) {
+        // cause TaskViews to re-arrange during animation to that state unless page scrolls
+        // were invalidated and need recomputation.
+        if (!mOverviewStateEnabled && !mFirstLayout && isPageScrollsInitialized()) {
             return;
         }
 
@@ -5317,7 +5341,7 @@ public abstract class RecentsView<
      * Returns how many pixels the page is offset on the currently laid out dominant axis.
      */
     private int getUnclampedScrollOffset(int pageIndex) {
-        if (pageIndex == INVALID_PAGE) {
+        if (pageIndex == INVALID_PAGE || !isPageScrollsInitialized()) {
             return 0;
         }
         // Don't dampen the scroll (due to overscroll) if the adjacent tasks are offscreen, so that
