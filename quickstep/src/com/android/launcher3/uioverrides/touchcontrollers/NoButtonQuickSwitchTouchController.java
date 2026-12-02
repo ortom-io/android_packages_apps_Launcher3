@@ -144,7 +144,7 @@ public class NoButtonQuickSwitchTouchController implements TouchController,
     @Override
     public boolean onControllerInterceptTouchEvent(MotionEvent ev) {
         if (ev.getActionMasked() == ACTION_DOWN) {
-            mNoIntercept = !canInterceptTouch(ev);
+            mNoIntercept = mLauncher.isOpeningTransitionActive() || !canInterceptTouch(ev);
             if (mNoIntercept) {
                 return false;
             }
@@ -154,7 +154,9 @@ public class NoButtonQuickSwitchTouchController implements TouchController,
                     false /* ignoreSlopWhenSettling */);
         }
 
-        if (mNoIntercept) {
+        if (mNoIntercept || mSwipeDetector.abortPendingInterceptIf(
+                mLauncher.isOpeningTransitionActive())) {
+            mNoIntercept = true;
             return false;
         }
 

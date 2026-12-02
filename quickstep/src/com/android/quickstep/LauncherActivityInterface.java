@@ -28,6 +28,7 @@ import static com.android.launcher3.util.MultiPropertyFactory.MULTI_PROPERTY_VAL
 import android.animation.Animator;
 import android.content.Context;
 import android.graphics.Rect;
+import android.view.MotionEvent;
 import android.view.RemoteAnimationTarget;
 
 import androidx.annotation.NonNull;
@@ -102,6 +103,21 @@ public final class LauncherActivityInterface extends
         } else {
             return LayoutUtils.getShelfTrackingDistance(context, dp, orientationHandler, this);
         }
+    }
+
+    @Override
+    public boolean isOpeningTransitionActive() {
+        final QuickstepLauncher launcher = getCreatedContainer();
+        return launcher != null && launcher.isOpeningTransitionActive();
+    }
+
+    @Override
+    public boolean deferStartingActivity(
+            @NonNull RecentsAnimationDeviceState deviceState, MotionEvent ev) {
+        if (isOpeningTransitionActive()) {
+            return true;
+        }
+        return super.deferStartingActivity(deviceState, ev);
     }
 
     @Override

@@ -133,6 +133,20 @@ public abstract class BaseSwipeDetector {
         setState(ScrollState.IDLE);
     }
 
+    /**
+     * Aborts swipe tracking when {@code shouldAbort} holds before dragging or settling has started.
+     */
+    public boolean abortPendingInterceptIf(boolean shouldAbort) {
+        if (!shouldAbort || isDraggingOrSettling()) {
+            return false;
+        }
+        if (mVelocityTracker != null) {
+            mVelocityTracker.recycle();
+            mVelocityTracker = null;
+        }
+        return true;
+    }
+
     public boolean isFling(float velocity) {
         return Math.abs(velocity) > mReleaseVelocity;
     }

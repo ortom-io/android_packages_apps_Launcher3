@@ -560,6 +560,7 @@ object InputConsumerUtils {
             when {
                 !containerInterface.isResumed() -> false
                 previousGestureState.isRecentsAnimationRunning -> false
+                containerInterface.isOpeningTransitionActive() -> false
                 // Forcibly use LauncherInputConsumer when home is hidden behind desktop
                 desktopVisibilityController.isInDesktopModeAndNotInOverview(
                     gestureState.displayId

@@ -2616,6 +2616,13 @@ public class Launcher extends StatefulActivity<LauncherState>
         return items;
     }
 
+    /**
+     * @return true when an app opening transition from Launcher is currently pending or animating.
+     */
+    public boolean isOpeningTransitionActive() {
+        return false;
+    }
+
     // Getters and Setters
 
     public boolean isWorkspaceLocked() {

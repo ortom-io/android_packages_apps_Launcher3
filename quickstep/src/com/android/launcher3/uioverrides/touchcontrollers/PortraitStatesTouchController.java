@@ -181,10 +181,13 @@ public class PortraitStatesTouchController extends AbstractStateChangeTouchContr
     public boolean onControllerInterceptTouchEvent(MotionEvent ev) {
         switch (ev.getAction()) {
             case MotionEvent.ACTION_DOWN:
-                InteractionJankMonitorWrapper.begin(
-                        mLauncher.getRootView(), Cuj.CUJ_LAUNCHER_OPEN_ALL_APPS, /*tag=*/ "swipe");
-                InteractionJankMonitorWrapper.begin(
-                        mLauncher.getRootView(), Cuj.CUJ_LAUNCHER_CLOSE_ALL_APPS_SWIPE);
+                if (!mLauncher.isOpeningTransitionActive()) {
+                    InteractionJankMonitorWrapper.begin(
+                            mLauncher.getRootView(), Cuj.CUJ_LAUNCHER_OPEN_ALL_APPS,
+                            /*tag=*/ "swipe");
+                    InteractionJankMonitorWrapper.begin(
+                            mLauncher.getRootView(), Cuj.CUJ_LAUNCHER_CLOSE_ALL_APPS_SWIPE);
+                }
                 break;
 
             case MotionEvent.ACTION_CANCEL:
