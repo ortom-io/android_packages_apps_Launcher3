@@ -43,6 +43,13 @@ class IconView : View, TaskViewIcon {
     private var drawableWidth = 0
     private var drawableHeight = 0
     private var msdlPlayerWrapper: MSDLPlayerWrapper? = null
+    private var lastOrientationStateId = -1
+    private var lastOrientationIsGrid = false
+    private var lastOrientationLayoutDir = -1
+    private var lastOrientationIconSize = -1
+    private var lastOrientationIconMargin = -1
+    private var lastOrientationThumbnailTopMargin = -1
+    private var lastOrientationDrawableSize = -1
 
     constructor(context: Context) : super(context) {
         setUpHaptics()
@@ -89,6 +96,7 @@ class IconView : View, TaskViewIcon {
 
     /** Sets the size of the icon drawable. */
     override fun setDrawableSize(iconWidth: Int, iconHeight: Int) {
+        if (drawableWidth == iconWidth && drawableHeight == iconHeight) return
         drawableWidth = iconWidth
         drawableHeight = iconHeight
         drawable?.let { setDrawableSizeInternal(width, height) }
@@ -154,23 +162,73 @@ class IconView : View, TaskViewIcon {
 
     override fun setIconOrientation(orientationState: RecentsOrientedState, isGridTask: Boolean) {
         val orientationHandler = orientationState.orientationHandler
-        val deviceProfile: DeviceProfile =
-            (ActivityContext.lookupContext(context) as ActivityContext).getDeviceProfile()
-        orientationHandler.setTaskIconParams(
-            iconParams = layoutParams as FrameLayout.LayoutParams,
-            taskIconMargin = deviceProfile.overviewProfile.taskMarginPx,
-            taskIconHeight = deviceProfile.overviewProfile.taskIconSizePx,
-            thumbnailTopMargin = deviceProfile.overviewProfile.taskThumbnailTopMarginPx,
-            isRtl = layoutDirection == LAYOUT_DIRECTION_RTL,
-        )
-        updateLayoutParams<FrameLayout.LayoutParams> {
-            height = deviceProfile.overviewProfile.taskIconSizePx
-            width = height
-        }
-        setRotation(orientationHandler.degreesRotated)
+        val overviewProfile =
+            (ActivityContext.lookupContext(context) as ActivityContext)
+                .getDeviceProfile()
+                .overviewProfile
+        val taskIconSizePx = overviewProfile.taskIconSizePx
+        val taskMarginPx = overviewProfile.taskMarginPx
+        val thumbnailTopMarginPx = overviewProfile.taskThumbnailTopMarginPx
         val iconDrawableSize =
-            if (isGridTask) deviceProfile.overviewProfile.taskIconDrawableSizeGridPx
-            else deviceProfile.overviewProfile.taskIconDrawableSizePx
+            if (isGridTask) overviewProfile.taskIconDrawableSizeGridPx
+            else overviewProfile.taskIconDrawableSizePx
+        val stateId = orientationState.stateId
+        val layoutDir = layoutDirection
+        val lp = layoutParams as FrameLayout.LayoutParams
+        if (
+            lastOrientationStateId == stateId &&
+                lastOrientationIsGrid == isGridTask &&
+                lastOrientationLayoutDir == layoutDir &&
+                lastOrientationIconSize == taskIconSizePx &&
+                lastOrientationIconMargin == taskMarginPx &&
+                lastOrientationThumbnailTopMargin == thumbnailTopMarginPx &&
+                lastOrientationDrawableSize == iconDrawableSize &&
+                lp.width == taskIconSizePx &&
+                lp.height == taskIconSizePx
+        ) {
+            return
+        }
+        lastOrientationStateId = stateId
+        lastOrientationIsGrid = isGridTask
+        lastOrientationLayoutDir = layoutDir
+        lastOrientationIconSize = taskIconSizePx
+        lastOrientationIconMargin = taskMarginPx
+        lastOrientationThumbnailTopMargin = thumbnailTopMarginPx
+        lastOrientationDrawableSize = iconDrawableSize
+
+        val prevWidth = lp.width
+        val prevHeight = lp.height
+        val prevGravity = lp.gravity
+        val prevStart = lp.marginStart
+        val prevEnd = lp.marginEnd
+        val prevLeft = lp.leftMargin
+        val prevTop = lp.topMargin
+        val prevRight = lp.rightMargin
+        val prevBottom = lp.bottomMargin
+        orientationHandler.setTaskIconParams(
+            iconParams = lp,
+            taskIconMargin = taskMarginPx,
+            taskIconHeight = taskIconSizePx,
+            thumbnailTopMargin = thumbnailTopMarginPx,
+            isRtl = layoutDir == LAYOUT_DIRECTION_RTL,
+        )
+        if (prevHeight != taskIconSizePx || prevWidth != taskIconSizePx) {
+            updateLayoutParams<FrameLayout.LayoutParams> {
+                height = taskIconSizePx
+                width = taskIconSizePx
+            }
+        } else if (
+            lp.gravity != prevGravity ||
+                lp.marginStart != prevStart ||
+                lp.marginEnd != prevEnd ||
+                lp.leftMargin != prevLeft ||
+                lp.topMargin != prevTop ||
+                lp.rightMargin != prevRight ||
+                lp.bottomMargin != prevBottom
+        ) {
+            layoutParams = lp
+        }
+        rotation = orientationHandler.degreesRotated
         setDrawableSize(iconDrawableSize, iconDrawableSize)
     }
 

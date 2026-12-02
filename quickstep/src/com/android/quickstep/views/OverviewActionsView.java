@@ -168,8 +168,10 @@ public class OverviewActionsView<T extends OverlayUICallbacks> extends FrameLayo
     @Nullable
     protected DeviceProfile mDp;
     private final Rect mTaskSize = new Rect();
+    private final boolean mIsLowRamDevice;
     private boolean mIsGroupedTask = false;
     private boolean mCanSaveAppPair = false;
+    private boolean mHasGroupedTaskState = false;
 
     public OverviewActionsView(Context context) {
         this(context, null);
@@ -181,6 +183,8 @@ public class OverviewActionsView<T extends OverlayUICallbacks> extends FrameLayo
 
     public OverviewActionsView(Context context, @Nullable AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr, 0);
+        ActivityManager am = context.getSystemService(ActivityManager.class);
+        mIsLowRamDevice = am != null && am.isLowRamDevice();
     }
 
     @Override
@@ -291,6 +295,11 @@ public class OverviewActionsView<T extends OverlayUICallbacks> extends FrameLayo
      *                      pair.
      */
     public void updateForGroupedTask(boolean isGroupedTask, boolean canSaveAppPair) {
+        if (mHasGroupedTaskState && mIsGroupedTask == isGroupedTask
+                && mCanSaveAppPair == canSaveAppPair) {
+            return;
+        }
+        mHasGroupedTaskState = true;
         Log.d(TAG, "updateForGroupedTask() called with: isGroupedTask = [" + isGroupedTask
                 + "], canSaveAppPair = [" + canSaveAppPair + "]");
         mIsGroupedTask = isGroupedTask;
@@ -305,8 +314,7 @@ public class OverviewActionsView<T extends OverlayUICallbacks> extends FrameLayo
         assert mDp != null;
         // Update flags to see if split button should be hidden.
         updateSplitButtonHiddenFlags(FLAG_SMALL_SCREEN_HIDE_SPLIT,
-                !mDp.getDeviceProperties().isTablet() ||
-                getContext().getSystemService(ActivityManager.class).isLowRamDevice());
+                !mDp.getDeviceProperties().isTablet() || mIsLowRamDevice);
         updateActionButtonsVisibility();
     }
 
@@ -315,9 +323,8 @@ public class OverviewActionsView<T extends OverlayUICallbacks> extends FrameLayo
             return;
         }
         boolean showSingleTaskActions = !mIsGroupedTask;
-        boolean showGroupActions = mIsGroupedTask && mDp.getDeviceProperties().isTablet() &&
-                mCanSaveAppPair &&
-                !getContext().getSystemService(ActivityManager.class).isLowRamDevice();
+        boolean showGroupActions = mIsGroupedTask && mDp.getDeviceProperties().isTablet()
+                && mCanSaveAppPair && !mIsLowRamDevice;
         Log.d(TAG, "updateActionButtonsVisibility() called: showSingleTaskActions = ["
                 + showSingleTaskActions + "], showGroupActions = [" + showGroupActions + "]");
         getActionsAlphas().get(INDEX_GROUPED_ALPHA).setValue(showSingleTaskActions ? 1 : 0);

@@ -1288,9 +1288,11 @@ constructor(
         }
         this.nonGridScale = nonGridScale
         this.boxTranslationY = boxTranslationY
-        updateLayoutParams<ViewGroup.LayoutParams> {
-            width = expectedWidth
-            height = expectedHeight
+        if (layoutParams.width != expectedWidth || layoutParams.height != expectedHeight) {
+            updateLayoutParams<ViewGroup.LayoutParams> {
+                width = expectedWidth
+                height = expectedHeight
+            }
         }
         updateThumbnailSize()
     }
@@ -1298,8 +1300,12 @@ constructor(
     protected open fun updateThumbnailSize() {
         // TODO(b/271468547), we should default to setting translations only on the snapshot instead
         //  of a hybrid of both margins and translations
-        firstTaskContainer?.taskContentView?.updateLayoutParams<LayoutParams> {
-            topMargin = container.deviceProfile.overviewProfile.taskThumbnailTopMarginPx
+        val thumbnailPadding = container.deviceProfile.overviewProfile.taskThumbnailTopMarginPx
+        firstTaskContainer?.taskContentView?.let { contentView ->
+            val lp = contentView.layoutParams as LayoutParams
+            if (lp.topMargin != thumbnailPadding) {
+                contentView.updateLayoutParams<LayoutParams> { topMargin = thumbnailPadding }
+            }
         }
         taskContainers.forEach { it.digitalWellBeingToast?.setupLayout() }
     }

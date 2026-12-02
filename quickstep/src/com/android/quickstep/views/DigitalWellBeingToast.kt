@@ -24,6 +24,7 @@ import android.content.pm.LauncherApps
 import android.content.pm.LauncherApps.AppUsageLimit
 import android.graphics.Outline
 import android.graphics.Paint
+import android.os.SystemClock
 import android.os.UserHandle
 import android.provider.Settings
 import android.util.AttributeSet
@@ -82,6 +83,15 @@ constructor(
     var isDestroyed = false
         private set
 
+    private var lastQueriedTaskKey: Task.TaskKey? = null
+    private var lastQueryUptimeMs: Long = 0L
+    private var lastLayoutWidth: Int = -1
+    private var lastLayoutHeight: Int = -1
+    private var lastLayoutRotation: Float = Float.NaN
+    private var lastLayoutSplitBounds: SplitBounds? = null
+    private var lastTintColor: Int = 0
+    private var lastTintAmount: Float = 0f
+
     var hasLimit = false
     var splitBounds: SplitBounds? = null
     var bannerOffsetPercentage = 0f
@@ -129,6 +139,12 @@ constructor(
     fun initialize() {
         check(!isDestroyed) { "Cannot re-initialize a destroyed toast" }
         setupTranslations()
+        val now = SystemClock.uptimeMillis()
+        if (lastQueriedTaskKey == task.key && now - lastQueryUptimeMs < USAGE_LIMIT_REFRESH_MS) {
+            return
+        }
+        lastQueriedTaskKey = task.key
+        lastQueryUptimeMs = now
         Executors.ORDERED_BG_EXECUTOR.execute {
             var usageLimit: AppUsageLimit? = null
             try {
@@ -166,12 +182,25 @@ constructor(
         this.snapshotView = snapshotView
         this.stagePosition = stagePosition
         isDestroyed = false
+        resetCachedState()
     }
 
     /** Mark the DWB toast as destroyed and hide it. */
     fun destroy() {
         isVisible = false
         isDestroyed = true
+        resetCachedState()
+    }
+
+    private fun resetCachedState() {
+        lastQueriedTaskKey = null
+        lastQueryUptimeMs = 0L
+        lastLayoutWidth = -1
+        lastLayoutHeight = -1
+        lastLayoutRotation = Float.NaN
+        lastLayoutSplitBounds = null
+        lastTintColor = 0
+        lastTintAmount = 0f
     }
 
     private fun getSplitBannerConfig(): SplitBannerConfig {
@@ -263,14 +292,28 @@ constructor(
         else task.titleDescription
 
     fun setupLayout() {
+        val width = taskView.layoutParams.width
+        val height = taskView.layoutParams.height
+        val rotation = taskView.pagedOrientationHandler.degreesRotated
+        val splitBounds = splitBounds
+        if (
+            lastLayoutWidth == width &&
+                lastLayoutHeight == height &&
+                lastLayoutRotation == rotation &&
+                lastLayoutSplitBounds == splitBounds
+        ) {
+            return
+        }
+        lastLayoutWidth = width
+        lastLayoutHeight = height
+        lastLayoutRotation = rotation
+        lastLayoutSplitBounds = splitBounds
         val snapshotWidth: Int
         val snapshotHeight: Int
-        val splitBounds = splitBounds
         if (splitBounds == null) {
-            snapshotWidth = taskView.layoutParams.width
+            snapshotWidth = width
             snapshotHeight =
-                taskView.layoutParams.height -
-                    recentsViewContainer.deviceProfile.overviewProfile.taskThumbnailTopMarginPx
+                height - recentsViewContainer.deviceProfile.overviewProfile.taskThumbnailTopMarginPx
         } else {
             val groupedTaskSize =
                 taskView.pagedOrientationHandler.getGroupedTaskViewSizes(
@@ -319,8 +362,14 @@ constructor(
     }
 
     fun setColorTint(color: Int, amount: Float) {
+        if (lastTintAmount == amount && lastTintColor == color) {
+            return
+        }
+        lastTintColor = color
+        lastTintAmount = amount
         if (amount == 0f) {
             setLayerType(View.LAYER_TYPE_NONE, null)
+            return
         }
         val layerPaint = Paint()
         layerPaint.setColorFilter(Utilities.makeColorTintingColorFilter(color, amount))
@@ -367,6 +416,7 @@ constructor(
         val OPEN_APP_USAGE_SETTINGS_TEMPLATE: Intent = Intent(Settings.ACTION_APP_USAGE_SETTINGS)
         const val MINUTE_MS: Int = 60000
 
+        private const val USAGE_LIMIT_REFRESH_MS = 5_000L
         private const val TAG = "DigitalWellBeingToast"
     }
 }
