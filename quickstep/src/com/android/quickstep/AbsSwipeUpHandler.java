@@ -1817,8 +1817,9 @@ public abstract class AbsSwipeUpHandler<
                             && task.configuration.windowConfiguration.getActivityType()
                             != ACTIVITY_TYPE_HOME);
             if (taskRunningAndNotHome) {
-                if (mContainer instanceof QuickstepLauncher quickstepLauncher
-                        && quickstepLauncher.getAppTransitionManager().hasActiveLaunch()) {
+                if (mHandedOffClosingAnim
+                        || (mContainer instanceof QuickstepLauncher quickstepLauncher
+                                && quickstepLauncher.getAppTransitionManager().hasActiveLaunch())) {
                     TaskStackChangeListeners.getInstance().unregisterTaskStackListener(
                             mActivityRestartListener);
                     return;
