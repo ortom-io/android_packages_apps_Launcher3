@@ -18,8 +18,10 @@ package com.android.launcher3.icons.mono
 
 import android.content.ComponentName
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.InsetDrawable
 import android.os.Process
 import android.platform.test.annotations.DisableFlags
 import android.platform.test.annotations.EnableFlags
@@ -158,10 +160,20 @@ class MonoIconThemeControllerTest {
             }
 
         val nonMonoIcon = AdaptiveIconDrawable(ColorDrawable(Color.BLACK), null, null)
-        assertNotSame(
-            nonMonoIcon,
-            MonoIconThemeController().createThemedAdaptiveIcon(context, nonMonoIcon, iconInfo),
-        )
+        val themedIcon =
+            MonoIconThemeController().createThemedAdaptiveIcon(context, nonMonoIcon, iconInfo)
+        assertNotSame(nonMonoIcon, themedIcon)
+
+        val foreground = themedIcon.foreground
+        assertTrue(foreground is InsetDrawable)
+        foreground.setBounds(0, 0, 108, 108)
+        assertEquals(Rect(18, 18, 90, 90), (foreground as InsetDrawable).drawable!!.bounds)
+
+        val cloned = themedIcon.constantState!!.newDrawable() as AdaptiveIconDrawable
+        val clonedForeground = cloned.foreground
+        assertTrue(clonedForeground is InsetDrawable)
+        clonedForeground.setBounds(0, 0, 108, 108)
+        assertEquals(Rect(18, 18, 90, 90), (clonedForeground as InsetDrawable).drawable!!.bounds)
     }
 
     @Test
